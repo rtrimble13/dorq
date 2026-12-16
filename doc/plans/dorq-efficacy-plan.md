@@ -1,8 +1,10 @@
 # Plan: dorq efficacy (DE)
 
-- Status: **in progress**. Accepted 2026-11-23; Phase 0's dorq items merged
-  2026-11-23 (DE-01, DE-02), Phase 1 started 2026-11-24 (DE-13). All three are in
-  the 0.15.0 release. Tracked in
+- Status: **in progress**. Accepted 2026-11-23. Phase 0's and Phase 1's dorq items
+  so far (DE-01, DE-02, DE-11 to DE-14) are released in 0.16.0 to 0.18.0 (0.15.0 was
+  never published, §4.1). The caller's Phase 1 audit closed on 2026-12-16
+  (fafnir#267). DE-17 ([#66](https://github.com/rtrimble13/dorq/issues/66)) is the
+  last precision item; Phase 2 follows it. Tracked in
   [#40](https://github.com/rtrimble13/dorq/issues/40). The caller's side, in `rtrimble13/fafnir`, is
   `doc/plans/dorq-efficacy.md` there, tracked in fafnir#267.
 - Builds on: the [development plan](dorq-development-plan.md) and the
@@ -158,9 +160,10 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | 0 Measurement | [DE-01](https://github.com/rtrimble13/dorq/issues/41) | Survey-weighted evaluation: labels carry an optional `weight` (1/inclusion probability) and `sample` id; dorq-eval and `calibrate` use them; dorq-eval compares two engines on one label set with a paired test and intervals | M | merged: [#56](https://github.com/rtrimble13/dorq/pull/56) |
 | | [DE-02](https://github.com/rtrimble13/dorq/issues/42) | Calibration honours `verified` (weight or exclude, configurable); one p_error map per code; the fixed-p rules emit a raw score the map can take | M | merged: [#57](https://github.com/rtrimble13/dorq/pull/57) |
 | 1 Precision | [DE-11](https://github.com/rtrimble13/dorq/issues/43) | A series-level structural model for identities and ties (DQ903, DQ904): per (series, identity or tie, period type) a break rate shrunk to the cross-section, and a gap distribution; "unexplained" no longer counts as error by default (`[statements] unexplained_is_error`); DQ904 gets a posterior; chronic breaks become one series-level report | L | merged: [#64](https://github.com/rtrimble13/dorq/pull/64), released in 0.17.0 (§4.1) |
-| | [DE-12](https://github.com/rtrimble13/dorq/issues/44) | One condition, one report: fold versions with the same gap or value, identities broken by one field, and basic and diluted counts. Record keys change; a minor version | M | 🔄 on branch `claude/wizardly-einstein-pgcegr`, for 0.18.0 (§4.1) |
+| | [DE-12](https://github.com/rtrimble13/dorq/issues/44) | One condition, one report: fold versions with the same gap or value, identities broken by one field, and basic and diluted counts. Record keys change; a minor version | M | merged: [#65](https://github.com/rtrimble13/dorq/pull/65), released in 0.18.0 (§4.1) |
 | | [DE-13](https://github.com/rtrimble13/dorq/issues/45) | Provisional means pending: with the evidence after a bar missing, report at info unless the posterior without those terms reaches the error band and an independent term agrees (OHLC inconsistency, zero volume on a liquid series, an implausible level, peers). `kBlockDecay` and `revert_max_bars` become calibratable | M | merged: [#59](https://github.com/rtrimble13/dorq/pull/59), released in 0.16.0 (§4.1) |
 | | [DE-14](https://github.com/rtrimble13/dorq/issues/46) | DQ403, DQ107 and DQ705 become models (pooled rates across class, move size against the grid, an indicative-quote hypothesis) or default to info; their priors move to config | M | merged: [#61](https://github.com/rtrimble13/dorq/pull/61), released in 0.16.0 (§4.1) |
+| | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars, from the caller's Phase 1 audit: a calibrated `p_error` (no 1.0 without deterministic evidence); DQ501 conditioned on the series' liquidity; DQ401, DQ202 and DQ205 weigh whether an old segment is internally consistent; DQ703 and DQ701 below certainty when the recorded split matches | M | ⬜ |
 | 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | ⬜ |
 | | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | ⬜ |
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | ⬜ |
@@ -291,6 +294,16 @@ is re-measured. The next phase starts from that evidence, not from this table.
   - **Effect on the audit: not yet measured.** The review found one report per
     version, per identity and per share type (§3.2); the re-measure counts how many
     of fafnir's conditions fold on 0.18.0, once fafnir maps the keys (DE-16).
+- **2026-12-16.** The caller's Phase 1 audit on bars closed (fafnir#267, owner's
+  decision). Nine audit cycles, 2026-11-30 to 2026-12-15, all on dorq 0.18.0, each
+  judged on outside sources with a blind second verification (agreement 1.000 on every
+  cycle). On the flagged bars, pooled: 86 confirmed errors (n_eff 60.5), weighted
+  recall 0.662 for dorq against 0.492 for the SQL checks, difference +0.169, one-sided
+  95% lower bound +0.013: met. Errors neither engine reports are a rate (0.006), out of
+  the line, and a Phase 2 target. Precision and calibration are not met on any cycle:
+  on the last, precision 0.444 at warn and above against the bar of 0.85, ECE 0.418
+  against 0.05. DE-17 ([#66](https://github.com/rtrimble13/dorq/issues/66)) is next,
+  deployed on its own so one audit cycle measures it; then Phase 2.
 
 ## 5. Generality rules for this plan
 
