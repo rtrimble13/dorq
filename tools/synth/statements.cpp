@@ -1153,7 +1153,7 @@ void Simulation::count_shares(std::size_t t, Values& v, const Trades& trades) {
 class Universe {
  public:
   explicit Universe(std::uint64_t seed)
-      : rng_(seed + 0x5354415445ULL), de11_(seed + 0x44453131ULL) {}
+      : rng_(seed + 0x5354415445ULL), de11_(seed + 0x44453131ULL), de23_(seed + 0x44453233ULL) {}
 
   void build();
   void write(const std::filesystem::path& dir) const;
@@ -1190,6 +1190,7 @@ class Universe {
   void copied_periods();
   void absent_as_zero();
   void cumulative_quarters();
+  void partial_cumulative();
   void identity_breaks();
   void mapping_faults();
   void share_faults();
@@ -1212,6 +1213,8 @@ class Universe {
   // DE-11's cases draw from their own stream, so that the rest of a seed's
   // universe is what it was before them.
   Rng de11_;
+  // DE-23's partial year-to-date cases, likewise.
+  Rng de23_;
   dorq::Calendar calendar_{dorq::CalendarKind::kXnys};
   std::vector<Company> companies_;
   std::vector<Label> labels_;
@@ -1884,6 +1887,85 @@ void Universe::cumulative_quarters() {
     flows(row, [&](std::size_t item) { return year.at(item); });
     label_row(c, row, "annual_in_quarter", "DQ916");
     ++done;
+  }
+}
+
+// DE-23: quarters stored year to date in part, from their own stream (de23_). On
+// one statement's flows: one quarter holding the sum from Q1 (Q2 the half year or
+// Q3 the nine months), the other quarters their own; Q2 and Q3 to date with Q4
+// its own quarter; and a year with no Q4 in force (on any statement) whose Q2 and
+// Q3 are to date, as a vendor that loads only 10-Qs' year-to-date columns has it.
+void Universe::partial_cumulative() {
+  const auto flows = [](Row& row, const auto& value_of) {
+    for (std::size_t item = 0; item < kItemCount; ++item) {
+      if (info(item).statement == row.statement && info(item).item_class == ItemClass::kFlow) {
+        row.values.at(item) = value_of(item);
+      }
+    }
+  };
+  // shape 0: one quarter to date; 1: Q2 and Q3, Q4 its own; 2: Q2 and Q3, no Q4.
+  for (int shape = 0; shape < 3; ++shape) {
+    for (int done = 0, tries = 0; done < 2 && tries < 5000; ++tries) {
+      Company& c = companies_[static_cast<std::size_t>(
+          de23_.integer(0, static_cast<int>(companies_.size()) - 1))];
+      const auto n = static_cast<int>(c.quarters.size());
+      if (n < 16) {
+        continue;
+      }
+      const auto t = static_cast<std::size_t>(de23_.integer(5, n - 6));
+      if (c.source[t] != KnowledgeSource::kFiled) {
+        continue;
+      }
+      const std::size_t first = year_first(c, t);
+      const std::size_t last = year_last(c, t);
+      if (last - first != 3 || !c.quarters[last].year_end || !reserve(c, first, last)) {
+        continue;
+      }
+      const Statement s = de23_.chance(0.5) ? kInc : kCfs;
+      std::vector<Values> clean;
+      for (std::size_t q = first; q <= last; ++q) {
+        clean.push_back(row_of(c, s, PeriodType::kQuarter, q, 1).values);
+      }
+      // The quarters stored to date: [from, to], as offsets from Q1.
+      std::size_t from = 1;
+      std::size_t to = 2;
+      if (shape == 0) {
+        from = to = de23_.chance(0.5) ? 1 : 2;
+      }
+      for (std::size_t k = from; k <= to; ++k) {
+        flows(row_of(c, s, PeriodType::kQuarter, first + k, 1), [&](std::size_t item) {
+          double sum = 0.0;
+          for (std::size_t i = 0; i <= k; ++i) {
+            sum += clean[i].at(item);
+          }
+          return sum;
+        });
+      }
+      static constexpr std::array<const char*, 3> kKinds{"ytd_one_quarter", "ytd_partial_chain",
+                                                         "ytd_no_q4"};
+      Label label{c.id,
+                  c.quarters[first + from].end,
+                  c.quarters[first + to].end,
+                  kKinds.at(static_cast<std::size_t>(shape)),
+                  "DQ916",
+                  ""};
+      label.statement = s;
+      label.type = PeriodType::kQuarter;
+      label.version = 1;
+      labels_.push_back(label);
+      if (shape == 2) {
+        for (Row& row : c.rows) {
+          if (row.quarter == last && row.type == PeriodType::kQuarter) {
+            row.removed = true;
+          }
+        }
+        Label missing{c.id, c.quarters[last].end, c.quarters[last].end, "missing_quarter", "DQ941",
+                      ""};
+        missing.type = PeriodType::kQuarter;
+        labels_.push_back(missing);
+      }
+      ++done;
+    }
   }
 }
 
@@ -2674,6 +2756,7 @@ void Universe::faults() {
   load_fault();
   delinquent_filer();
   mislabelled_quarters();
+  partial_cumulative();
   mark_impossible();
   mark_identities();
   mark_ties();

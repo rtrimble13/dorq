@@ -687,6 +687,55 @@ TEST_CASE("DQ916: a quarter holding its year, and a year with two years in force
   CHECK(report(r.out, "DQ916", "TWO").empty());
 }
 
+TEST_CASE("DQ916: quarters to date in part (DE-23), and a seasonal year that is none") {
+  const TempDir dir;
+  // FY2012's income flows stored to date on the quarters in [from, to] (8 is Q1).
+  const auto to_date = [](int from, int to) {
+    return [from, to, sum = Values{}](int q, const std::string& s, Values& v) mutable {
+      if (s != "income" || q < 8 || q > 11) {
+        return;
+      }
+      for (std::size_t k = 0; k < 3; ++k) {
+        sum.at(k) = (q == 8 ? 0.0 : sum.at(k)) + static_cast<double>(std::llround(v.at(k)));
+        if (q >= from && q <= to) {
+          v.at(k) = sum.at(k);
+        }
+      }
+    };
+  };
+  std::string csv;
+  csv += company("HALF", to_date(9, 9), 28, 0.0, true);    // Q2 holds the half year
+  csv += company("NINE", to_date(10, 10), 28, 0.0, true);  // Q3 the nine months
+  csv += company("CHAIN", to_date(9, 10), 28, 0.0, true);  // Q2 and Q3; Q4 its own
+  // Q2 and Q3 to date, and no Q4 in force: the year less Q3 is the quarter.
+  for (const std::string& line : lines_with(company("NOQ4", to_date(9, 10), 28, 0.0, true), "")) {
+    if (!contains(line, ",income,quarter,2012-12-31,")) {
+      csv += line + "\n";
+    }
+  }
+  // A strongly seasonal year, discrete: Q4 half again the others. Not to date.
+  csv += company("SEASON", {}, 28, 0.5, true);
+  const Result r = check(dir, csv);
+  INFO(r.err);
+  REQUIRE(r.status == 0);
+  const std::string half = report(r.out, "DQ916", "HALF");
+  CHECK(contains(half, "Q2 holds the sum from Q1, the other quarters their own (3 of 3 flows)"));
+  CHECK(contains(half, R"("fiscal_date":"2012-06-30")"));
+  CHECK(contains(report(r.out, "DQ916", "NINE"), "Q3 holds the sum from Q1"));
+  const std::string chain = report(r.out, "DQ916", "CHAIN");
+  CHECK(contains(chain, "Q2 to Q3 hold the sums from Q1, and Q4 its own quarter"));
+  CHECK(contains(chain, R"("end_date":"2012-09-30")"));
+  const std::string no_q4 = report(r.out, "DQ916", "NOQ4");
+  CHECK(contains(no_q4, "Q2 to Q3 hold the sums from Q1, with no Q4 in force"));
+  CHECK(contains(no_q4, R"("p_error":0.9,)"));
+  CHECK(report(r.out, "DQ916", "SEASON").empty());
+  // The rows they explain are no bad values either.
+  for (const char* series : {"HALF", "NINE", "CHAIN", "NOQ4"}) {
+    CAPTURE(series);
+    CHECK(report(r.out, "DQ911", series).empty());
+  }
+}
+
 // ---------------------------------------------------------------------------
 // DR-0911: statements as they stood (--restore), and dorq calibrate on statements
 

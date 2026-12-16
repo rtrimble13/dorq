@@ -67,6 +67,12 @@ struct ValueFinding {
   std::size_t present = 0;
   double chance = 0.0;
   std::int32_t fiscal_year = 0;
+  // DQ916's quarters to date (DE-23): the fiscal quarters from the first to the
+  // last stored to date (2 to 4: Q2 to Q4 a whole year's), and whether its Q4 is
+  // in force.
+  int first_quarter = 0;
+  int last_quarter = 0;
+  bool quarter_in_force = true;
   bool in_force = false;  // flagged in the in-force view
   bool first_reported = false;
   std::vector<Evidence> evidence;
