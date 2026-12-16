@@ -45,6 +45,7 @@ enum class Field : std::uint8_t {
   kFilingDate,
   kLoadedOn,
   kCurrency,
+  kSource,  // bars and points: who supplied the row (DE-22)
   kItem,
 };
 
@@ -95,11 +96,29 @@ struct Series {
   std::vector<std::uint32_t> line;
   // A statements series' own columns; empty for the other kinds.
   StatementRows statements;
+  // Bars and points (DE-22): who supplied each row and when it was loaded, when
+  // the input has the columns (`source`; `loaded_on` or `known_from`). Empty
+  // otherwise. `source_index` indexes `sources`, the series' distinct sources in
+  // the order first read; kNoSource where a row names none. `loaded` is the newer
+  // of the row's loaded_on and known_from, as a day; empty where it has neither.
+  std::vector<std::uint16_t> source_index;
+  std::vector<std::string> sources;
+  std::vector<std::optional<Date>> loaded;
+  static constexpr std::uint16_t kNoSource = 0xFFFF;
 
   std::vector<FieldIssue> issues;
   std::size_t skipped_rows = 0;  // rows read but not used: each has an issue that skips it
 
   [[nodiscard]] std::size_t size() const noexcept { return date.size(); }
+  [[nodiscard]] bool has_source() const noexcept { return !source_index.empty(); }
+  [[nodiscard]] bool has_loaded() const noexcept { return !loaded.empty(); }
+  // The source of row i: empty when the input has none, or the row names none.
+  [[nodiscard]] std::string_view source_of(std::size_t i) const noexcept {
+    if (i >= source_index.size() || source_index[i] == kNoSource) {
+      return {};
+    }
+    return sources[source_index[i]];
+  }
   // The name to show people: the label when there is one.
   [[nodiscard]] const std::string& display_name() const noexcept {
     return label.empty() ? id : label;

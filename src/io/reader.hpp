@@ -66,6 +66,8 @@ class SeriesAssembler {
  private:
   Series& series_for(std::string_view id, std::uint32_t line);
   void emit(Series& series);
+  void add_provenance(Series& series, std::span<const std::string_view> cells, std::uint32_t line,
+                      Date date);
   void add_statement_row(Series& series, std::span<const std::string_view> cells,
                          std::uint32_t line);
   // Statements: where each of this source's item columns goes in a series' items,

@@ -78,6 +78,8 @@ std::string_view field_name(Field field, SeriesKind kind) noexcept {
       return "loaded_on";
     case Field::kCurrency:
       return "reported_currency";
+    case Field::kSource:
+      return "source";
     case Field::kItem:
       return "item";
   }
@@ -156,6 +158,8 @@ void sort_by_date(Series& series) {
   permute(series.close_decimals, order);
   permute(series.close_sig_figs, order);
   permute(series.line, order);
+  permute(series.source_index, order);
+  permute(series.loaded, order);
 }
 
 }  // namespace dorq

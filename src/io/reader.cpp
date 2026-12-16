@@ -459,6 +459,67 @@ void SeriesAssembler::add_row(std::span<const std::string_view> cells, std::uint
   series.close_sig_figs.push_back(close.sig_figs);
   read(Field::kVolume, series.volume);
   read(Field::kVwap, series.vwap);
+  add_provenance(series, cells, line, *date);
+}
+
+// A bar's source and load day (DE-22), kept only once some row of the series has
+// the column; earlier rows of a series read from a file without it name none.
+void SeriesAssembler::add_provenance(Series& series, std::span<const std::string_view> cells,
+                                     std::uint32_t line, Date date) {
+  const auto cell = [&](Field field) -> std::string_view {
+    const int index = mapping_.index(field);
+    if (index < 0 || static_cast<std::size_t>(index) >= cells.size()) {
+      return {};
+    }
+    return trim(cells[static_cast<std::size_t>(index)]);
+  };
+  const std::size_t row = series.size() - 1;  // this row's, already added
+  if (mapping_.has(Field::kSource) || series.has_source()) {
+    series.source_index.resize(row, Series::kNoSource);
+    std::uint16_t index = Series::kNoSource;
+    if (mapping_.has(Field::kSource)) {
+      if (const std::string_view text = cell(Field::kSource); !text.empty()) {
+        auto& names = series.sources;
+        const auto found = std::find(names.begin(), names.end(), text);
+        if (found != names.end()) {
+          index = static_cast<std::uint16_t>(found - names.begin());
+        } else if (names.size() < Series::kNoSource) {
+          index = static_cast<std::uint16_t>(names.size());
+          names.emplace_back(text);
+        }
+      }
+    }
+    series.source_index.push_back(index);
+  }
+  if (mapping_.has(Field::kLoadedOn) || mapping_.has(Field::kKnownFrom) || series.has_loaded()) {
+    series.loaded.resize(row);
+    std::optional<Date> loaded;
+    for (const Field field : {Field::kLoadedOn, Field::kKnownFrom}) {
+      if (!mapping_.has(field)) {
+        continue;
+      }
+      const std::string_view text = cell(field);
+      if (text.empty()) {
+        continue;
+      }
+      const std::optional<Date> day = parse_day(text);
+      if (!day) {
+        FieldIssue issue;
+        issue.line = line;
+        issue.field = field;
+        issue.kind = FieldIssue::Kind::kInvalid;
+        issue.text = abbreviate(text, kIssueTextMax);
+        issue.has_date = true;
+        issue.date = date;
+        series.issues.push_back(std::move(issue));
+        continue;
+      }
+      if (!loaded || *day > *loaded) {
+        loaded = day;
+      }
+    }
+    series.loaded.push_back(loaded);
+  }
 }
 
 const std::vector<std::size_t>& SeriesAssembler::item_slots(Series& series) {

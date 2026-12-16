@@ -57,6 +57,73 @@ void summarize_revisions(const Series& series, const std::vector<Violation>& vio
   }
 }
 
+// DQ306's part of a bars series with a load date (DE-22): its bars loaded each day,
+// and by load day its reports at warn and above, by code, and its carries (no
+// volume, at the close before) when it trades on most of its bars. Each report is
+// dated by its bar's load day (`known`), which the cohort links by.
+constexpr double kTradesMost = 0.8;
+void summarize_loads(const Series& series, std::vector<Violation>& violations,
+                     CrossSummary& summary) {
+  summary.load_cohort = true;
+  // The series' first load, the day its first bar was loaded, is its backfill: what
+  // it holds is history's, not one night's, and it takes no part.
+  std::optional<Date> first_load;
+  for (const std::optional<Date>& day : series.loaded) {
+    if (day) {
+      first_load = day;
+      break;
+    }
+  }
+  // The day a bar counts for, or null: none, or its series' first load.
+  const auto counted = [&first_load](const std::optional<Date>& day) -> const Date* {
+    return day.has_value() && day != first_load ? &day.value() : nullptr;
+  };
+  std::map<Date, std::int64_t> rows;
+  std::map<std::pair<Date, std::string>, std::int64_t> found;
+  std::size_t traded = 0;
+  for (std::size_t r = 0; r < series.size(); ++r) {
+    if (const Date* day = counted(series.loaded[r])) {
+      rows[*day] += 1;
+    }
+    if (series.has_volume && series.volume[r] > 0.0) {
+      ++traded;
+    }
+  }
+  const bool trades_most =
+      series.has_volume &&
+      static_cast<double>(traded) >= kTradesMost * static_cast<double>(series.size());
+  if (trades_most) {
+    for (std::size_t r = 1; r < series.size(); ++r) {
+      const Date* day = counted(series.loaded[r]);
+      if (day != nullptr && series.volume[r] == 0.0 && series.close[r] == series.close[r - 1]) {
+        found[{*day, "carry"}] += 1;
+      }
+    }
+  }
+  for (Violation& v : violations) {
+    if (!v.date) {
+      continue;
+    }
+    const auto at = std::lower_bound(series.date.begin(), series.date.end(), *v.date);
+    if (at == series.date.end() || *at != *v.date) {
+      continue;
+    }
+    const auto r = static_cast<std::size_t>(at - series.date.begin());
+    if (!series.loaded[r].has_value()) {
+      continue;
+    }
+    v.known = series.loaded[r];
+    const Date* day = counted(series.loaded[r]);
+    if (day != nullptr && v.severity >= Severity::kWarn) {
+      found[{*day, std::string{v.check->code}}] += 1;
+    }
+  }
+  summary.known_rows.assign(rows.begin(), rows.end());
+  for (const auto& [key, count] : found) {
+    summary.found.emplace_back(key.first, key.second, count);
+  }
+}
+
 const Calendar& default_calendar() {
   static const Calendar kXnys(CalendarKind::kXnys);
   return kXnys;
@@ -70,6 +137,18 @@ const Context& no_context() {
 // DQ601: how far from a split ratio a series' move may be and still count as one:
 // the model's slack on a clean ratio, with twice the series' ordinary move, at most
 // 10%.
+// DQ951's part of a statements series, DQ306's of bars with a load date.
+void summarize_cohorts(const Series& series, bool revisions, bool loads,
+                       std::vector<Violation>& violations, CrossSummary& summary) {
+  if (series.kind == SeriesKind::kStatements) {
+    if (revisions) {
+      summarize_revisions(series, violations, summary);
+    }
+  } else if (loads && series.has_loaded()) {
+    summarize_loads(series, violations, summary);
+  }
+}
+
 double cohort_tolerance(const PriceSettings& settings, double move_sd) {
   constexpr double kMaxTolerance = 0.1;
   return std::min(kMaxTolerance, 2.0 * std::hypot(settings.ratio_tolerance, move_sd));
@@ -103,7 +182,7 @@ Engine::Engine(const Config& config, EngineOptions options, ResultSink& sink)
     selections.emplace_back(concat(select, profile.select), concat(config.ignore, profile.ignore));
   }
   for (const Selection& selection : selections) {
-    for (const char* code : {"DQ303", "DQ304", "DQ601", "DQ951"}) {
+    for (const char* code : {"DQ303", "DQ304", "DQ306", "DQ601", "DQ951"}) {
       if (!enables(selection, code)) {
         continue;
       }
@@ -189,6 +268,8 @@ const Engine::Settings& Engine::settings_for(const Series& series) {
         slot->cohort_move = true;
       } else if (info.code == "DQ951") {
         slot->revision_cohort = true;
+      } else if (info.code == "DQ306") {
+        slot->load_cohort = true;
       }
       if (info.code == "DQ301" || info.code == "DQ302" || info.code == "DQ303" ||
           info.code == "DQ304") {
@@ -348,9 +429,8 @@ Engine::Processed Engine::process(Work& work) const {
       }
     }
   }
-  if (statements && settings.revision_cohort) {
-    summarize_revisions(series, result.violations, summary);
-  }
+  summarize_cohorts(series, settings.revision_cohort, settings.load_cohort, result.violations,
+                    summary);
   summary.cohort = settings.cohort;
   summary.stale = settings.stale;
   summary.coverage = settings.coverage;

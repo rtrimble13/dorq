@@ -25,6 +25,28 @@ that cannot be read is left unset, and a series listed twice keeps its first row
 Series are matched by id: the series column of the bars. When a series has no row
 under its id, its label (a ticker, from `--columns label=...`) is tried.
 
+## Bars: source and load date
+
+Two optional columns of the bars themselves, not a separate file (plan item
+DE-22). dorq runs without them as before, and its output is then the same byte
+for byte.
+
+| Column | Also accepted | Meaning |
+|---|---|---|
+| `source` | `vendor`, `datasource`, `provider` | who supplied the bar: any text, compared as it is |
+| `loaded_on` | `loaded_at`, `load_date` | the day the bar was written; a timestamp's date is taken |
+| `known_from` | | the day the bar became known; with `loaded_on`, the newer of the two |
+
+- **A change of source** between two bars is a seam. A move at a seam is judged at
+  a lower bar, and the seam is evidence for another vendor's history at another
+  level, or an era of it (DQ205, doc/checks/DQ205.md). A change of source at the
+  same level reports nothing.
+- **A load date** groups bars by the day they were loaded, across series: many
+  series with one pattern in one day's bars are one load fault (DQ306,
+  doc/checks/DQ306.md). Each series' first load is its backfill and takes no part.
+- A blank cell names no source or no load date. A load date that is not one is
+  left unset and reported as DQ104, as any unreadable field.
+
 ## Corporate actions: `--actions`
 
 | Column | Also accepted | Meaning |

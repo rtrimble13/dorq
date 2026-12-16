@@ -165,7 +165,7 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | | [DE-14](https://github.com/rtrimble13/dorq/issues/46) | DQ403, DQ107 and DQ705 become models (pooled rates across class, move size against the grid, an indicative-quote hypothesis) or default to info; their priors move to config | M | merged: [#61](https://github.com/rtrimble13/dorq/pull/61), released in 0.16.0 (§4.1) |
 | | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars, from the caller's Phase 1 audit: a calibrated `p_error` (no 1.0 without deterministic evidence); DQ501 conditioned on the series' liquidity; DQ401, DQ202 and DQ205 weigh whether an old segment is internally consistent; DQ703 and DQ701 below certainty when the recorded split matches | M | ⬜ |
 | 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | ⬜ |
-| | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | ⬜ |
+| | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | 🔄 on branch `claude/de-22-source-load`, for 0.19.0 (§4.1) |
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | ⬜ |
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
@@ -304,6 +304,31 @@ is re-measured. The next phase starts from that evidence, not from this table.
   on the last, precision 0.444 at warn and above against the bar of 0.85, ECE 0.418
   against 0.05. DE-17 ([#66](https://github.com/rtrimble13/dorq/issues/66)) is next,
   deployed on its own so one audit cycle measures it; then Phase 2.
+- **2026-12-16.** DE-22 is implemented on `claude/de-22-source-load`, for 0.19.0:
+  bars may carry a `source` (`vendor`, `provider`) and a load date (`loaded_on`,
+  `loaded_at`, `known_from`; the newer of two). Without the columns every output
+  is as before, byte for byte (the bars golden test).
+  - DQ205 at a change of source: the move is a candidate at a two-sided tail of
+    0.05 (`[price] seam_tail_prob`), and the seam is a Bayes factor of 30 for a
+    joined history or a scale against a real move (`source_seam_bf`), and for a
+    bad print only when the source comes back within a block. A later seam back to
+    the first source that undoes the move adds 10 (`source_era_bf`): an era. The
+    report names both sources, with a `check_source` action. Each key is left out
+    of `config_hash` at its default.
+  - DQ306 load-cohort, the bars' DQ951: many series with one pattern (a
+    zero-volume carry of the close before on a series that trades, or a report at
+    warn+ by code) in bars loaded on one day, beyond the other days' rate. Each
+    series' first load is its backfill and takes no part.
+  - dorq-synth `provenance`: stitched histories at ×1.1-1.5, eras of another
+    vendor, a late fill of carries on one night; hard negatives a vendor change at
+    the same level, the first load, and a reload of old bars as they were.
+    `ctest -R synth.provenance` gates it (tools/synth/gates-provenance.txt).
+  - Synthetic effect (seeds 1-5): with the columns DQ205 precision 1.00, recall
+    0.82-1.00 on 22 seams and era ends a seed, every era end but one found; DQ306
+    finds the late fill each time and nothing else. Without them DQ205 finds none,
+    and DQ203 1-3 split-like seams.
+  - **Effect on the audit: not yet measured.** It needs fafnir's DE-26 to export
+    `core.daily_price.source` and `loaded_at`.
 
 ## 5. Generality rules for this plan
 

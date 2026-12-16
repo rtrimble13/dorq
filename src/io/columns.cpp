@@ -43,6 +43,12 @@ constexpr std::array<std::string_view, 4> kVolumeAliases = {"volume", "vol", "v"
                                                             "unadjustedvolume"};
 constexpr std::array<std::string_view, 1> kVwapAliases = {"vwap"};
 constexpr std::array<std::string_view, 4> kLabelAliases = {"label", "symbol", "ticker", "name"};
+// Optional provenance of a bar (DE-22): who supplied it, and when it was loaded or
+// became known. fafnir's core.daily_price names them source and loaded_at.
+constexpr std::array<std::string_view, 4> kSourceAliases = {"source", "vendor", "datasource",
+                                                            "provider"};
+constexpr std::array<std::string_view, 3> kBarLoadedAliases = {"loadedon", "loadedat", "loaddate"};
+constexpr std::array<std::string_view, 1> kBarKnownFromAliases = {"knownfrom"};
 
 struct Aliases {
   Field field;
@@ -94,7 +100,7 @@ constexpr std::array<std::string_view, 9> kStatementBookkeeping = {
 // Resolved in this order. `series` before `label`, so a lone `symbol` column
 // names the series and a `symbol` beside `security_id` labels it. `close` before
 // `value`: a file with both is OHLC and its value column is someone else's.
-constexpr std::array<Aliases, 9> kAliases = {{
+constexpr std::array<Aliases, 12> kAliases = {{
     {Field::kDate, kDateAliases},
     {Field::kSeries, kSeriesAliases},
     {Field::kOpen, kOpenAliases},
@@ -104,6 +110,9 @@ constexpr std::array<Aliases, 9> kAliases = {{
     {Field::kVolume, kVolumeAliases},
     {Field::kVwap, kVwapAliases},
     {Field::kLabel, kLabelAliases},
+    {Field::kSource, kSourceAliases},
+    {Field::kLoadedOn, kBarLoadedAliases},
+    {Field::kKnownFrom, kBarKnownFromAliases},
 }};
 
 }  // namespace
@@ -152,6 +161,9 @@ std::optional<Field> parse_field_name(std::string_view name) {
   }
   if (n == "vwap") {
     return Field::kVwap;
+  }
+  if (n == "source") {
+    return Field::kSource;
   }
   constexpr std::array<std::pair<std::string_view, Field>, 11> kStatementNames = {{
       {"statement", Field::kStatement},

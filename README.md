@@ -179,6 +179,7 @@ including the `fafnir` format that maps onto `ops.data_quality_flag`.
 | [DQ303](doc/checks/DQ303.md) | cohort-gap | many series missing the same session: a failed load |
 | [DQ304](doc/checks/DQ304.md) | stale-feed | a series that stops before the as-of date |
 | [DQ305](doc/checks/DQ305.md) | frequency-gap | missing periods in a weekly, monthly, quarterly or annual series |
+| [DQ306](doc/checks/DQ306.md) | load-cohort | bars, across the input: many series with one pattern in bars loaded the same day (a load fault) |
 | [DQ401](doc/checks/DQ401.md) | volume-scale-shift | volume stepping by a clean ratio (×100, ×1000) with no price change |
 | [DQ402](doc/checks/DQ402.md) | volume-spike-no-move | info: volume ten times its usual level on a day the price did not move |
 | [DQ403](doc/checks/DQ403.md) | move-on-zero-volume | a price change on a bar with no volume, where the series rarely has one |
@@ -241,7 +242,7 @@ archive, plus a `SHA256SUMS` file:
 | `dorq-<version>-linux-x86_64.tar.gz` | Linux x86-64 with glibc 2.39 or newer (Ubuntu 24.04+). The C++ runtime is linked in |
 
 ```bash
-version=0.18.0
+version=0.19.0
 curl -LO "https://github.com/rtrimble13/dorq/releases/download/v${version}/dorq-${version}-linux-x86_64.tar.gz"
 curl -LO "https://github.com/rtrimble13/dorq/releases/download/v${version}/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
@@ -266,7 +267,7 @@ Clang 18+).
 ```bash
 sudo apt-get install -y build-essential cmake ninja-build git
 git clone https://github.com/rtrimble13/dorq.git && cd dorq
-git checkout v0.18.0                       # or stay on main for the latest
+git checkout v0.19.0                       # or stay on main for the latest
 cmake --workflow --preset release          # configure, build, run the tests
 sudo cmake --install build/release --prefix /opt/dorq
 /opt/dorq/bin/dorq version                 # names the commit it was built from

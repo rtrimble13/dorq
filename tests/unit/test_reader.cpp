@@ -141,3 +141,35 @@ TEST_CASE("reader: empty input is an error, but a header alone is not") {
   CHECK(read("date,value\n").empty());
   CHECK(read("[]").empty());
 }
+
+TEST_CASE("reader: a bar's source and load day (DE-22)") {
+  SUBCASE("the columns, under their aliases, and the newer of two load days") {
+    const auto series = read(
+        "symbol,date,open,high,low,close,volume,vendor,loaded_at,known_from\n"
+        "AAA,2024-01-03,1,2,0.5,1.5,100,vb,2024-01-04 03:12:00+00,\n"
+        "AAA,2024-01-02,1,2,0.5,1.25,100,va,2024-01-03,2024-01-09\n"
+        "AAA,2024-01-04,1,2,0.5,1.5,100,,yesterday,\n");
+    REQUIRE(series.size() == 1);
+    const auto& a = series[0];
+    REQUIRE(a.has_source());
+    REQUIRE(a.has_loaded());
+    CHECK(a.source_of(0) == "va");  // sorted with the bars
+    CHECK(a.source_of(1) == "vb");
+    CHECK(a.source_of(2).empty());
+    CHECK(a.sources.size() == 2);
+    CHECK(a.loaded[0]->to_string() == "2024-01-09");
+    CHECK(a.loaded[1]->to_string() == "2024-01-04");
+    CHECK_FALSE(a.loaded[2].has_value());
+    REQUIRE(a.issues.size() == 1);
+    CHECK(a.issues[0].kind == dorq::FieldIssue::Kind::kInvalid);
+    CHECK(a.issues[0].line == 4);
+  }
+  SUBCASE("without the columns a series names no source and no load day") {
+    const auto series = read(
+        "symbol,date,open,high,low,close,volume\n"
+        "AAA,2024-01-02,1,2,0.5,1.25,100\n");
+    REQUIRE(series.size() == 1);
+    CHECK_FALSE(series[0].has_source());
+    CHECK_FALSE(series[0].has_loaded());
+  }
+}

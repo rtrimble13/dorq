@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <sstream>
@@ -259,4 +262,42 @@ TEST_CASE("K1: --since keeps a stale feed or a gap still active in the window") 
   const Result gone =
       run({"--isolated", "--select", "DQ301", "--since", after.c_str()}, universe());
   CHECK(count_matching(gone.out, "T0 ") == 0);
+}
+
+TEST_CASE("DQ306: bars one night loaded with the same fault, and the first load not") {
+  const std::vector<dorq::Date> days = sessions("2021-01-04", "2022-03-31");
+  REQUIRE(days.size() > 300);
+  const auto night = [&](std::size_t t) {
+    return dorq::Date::from_days(days[std::max<std::size_t>(t, 199)].days() + 1);
+  };
+  const dorq::Date late = dorq::Date::from_days(days[256].days() + 1);
+  Lcg rng(306);
+  std::string csv = "series,date,open,high,low,close,volume,source,loaded_on\n";
+  std::string plain = "series,date,open,high,low,close,volume\n";
+  for (int s = 0; s < 10; ++s) {
+    const std::string id = "S" + std::to_string(s);
+    double price = 40.0 + 5.0 * s;
+    for (std::size_t t = 0; t < 300; ++t) {
+      const bool carry = s < 6 && t >= 250 && t < 254;  // filled late, as copies
+      double volume = 0.0;
+      if (!carry) {
+        price *= 1.0 + 0.02 * (rng.next() - 0.5);
+        volume = std::round(1e6 * (0.7 + 0.6 * rng.next()));
+      }
+      std::ostringstream row;
+      row << id << ',' << days[t].to_string() << ',' << price << ',' << price * (carry ? 1 : 1.01)
+          << ',' << price * (carry ? 1 : 0.99) << ',' << price << ',' << volume;
+      plain += row.str() + "\n";
+      csv += row.str() + ",vendorA," + (carry ? late : night(t)).to_string() + "\n";
+    }
+  }
+  const Result with = run({"--isolated", "--format", "jsonl"}, csv);
+  CAPTURE(with.out);
+  CHECK(count_matching(with.out, R"("code":"DQ306")") == 1);
+  CHECK(
+      contains(with.out, "\"date\":\"" + late.to_string() + "\",\"line\":null,\"code\":\"DQ306\""));
+  CHECK_FALSE(contains(
+      with.out, "\"date\":\"" + night(0).to_string() + "\",\"line\":null,\"code\":\"DQ306\""));
+  const Result without = run({"--isolated", "--format", "jsonl"}, plain);
+  CHECK(count_matching(without.out, R"("code":"DQ306")") == 0);
 }

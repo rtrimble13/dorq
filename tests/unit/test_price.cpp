@@ -340,6 +340,65 @@ TEST_CASE("DQ205: a new history after a long gap") {
   CHECK(contains(result.out, R"("kind":"split_history")"));
 }
 
+// A walk's bars with a source and a load day per bar: `source(i)` names bar i's.
+template <typename Source>
+std::string to_provenance_csv(const std::string& id, const std::vector<Row>& rows, Source source,
+                              bool header = true) {
+  std::string csv = header ? "series,date,open,high,low,close,volume,source,loaded_on\n" : "";
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    const Row& r = rows[i];
+    csv += id + "," + r.date.to_string() + "," + price_text(r.open, 2) + "," +
+           price_text(r.high, 2) + "," + price_text(r.low, 2) + "," + price_text(r.close, 2) + "," +
+           price_text(r.volume, 0) + "," + source(i) + "," +
+           dorq::Date::from_days(r.date.days() + 1).to_string() + "\n";
+  }
+  return csv;
+}
+
+TEST_CASE("DE-22: a history stitched from two sources at another level") {
+  std::vector<Row> rows = walk(400, 50.0, 0.015, 1e6, 21);
+  const std::size_t seam = 250;
+  for (std::size_t i = 0; i < seam; ++i) {
+    scale_bar(rows[i], 1.15);  // vendor B's history, 15% above vendor A's
+  }
+  const auto source = [&](std::size_t i) { return std::string{i < seam ? "vendorB" : "vendorA"}; };
+  const std::string at = R"("date":")" + rows[seam].date.to_string() + "\"";
+  SUBCASE("without the column the step is a move") {
+    const Result result = check_prices(to_csv("A", rows));
+    CAPTURE(result.out);
+    CHECK_FALSE(contains(result.out, at));
+  }
+  SUBCASE("with it, the seam is the step's evidence") {
+    const Result result = check_prices(to_provenance_csv("A", rows, source));
+    CAPTURE(result.out);
+    CHECK(count_matching(result.out, R"("code":"DQ205")") == 1);
+    CHECK(contains(result.out, at));
+    CHECK(contains(result.out, "change source from vendorB to vendorA"));
+    CHECK(contains(result.out, R"("kind":"check_source")"));
+  }
+  SUBCASE("a change of source at the same level is not reported") {
+    const std::vector<Row> level = walk(400, 50.0, 0.015, 1e6, 21);
+    const Result result = check_prices(to_provenance_csv("A", level, source));
+    CAPTURE(result.out);
+    CHECK(count_matching(result.out, R"("code":"DQ2)") == 0);
+  }
+}
+
+TEST_CASE("DE-22: an era of another source's bars, undone where it ends") {
+  std::vector<Row> rows = walk(400, 50.0, 0.015, 1e6, 22);
+  for (std::size_t i = 200; i < 260; ++i) {
+    scale_bar(rows[i], 1.0 / 1.15);
+  }
+  const auto source = [](std::size_t i) {
+    return std::string{i >= 200 && i < 260 ? "vendorB" : "vendorA"};
+  };
+  const Result result = check_prices(to_provenance_csv("A", rows, source));
+  CAPTURE(result.out);
+  CHECK(count_matching(result.out, R"("code":"DQ205")") == 2);
+  CHECK(contains(result.out, "\"date\":\"" + rows[200].date.to_string() + "\""));
+  CHECK(contains(result.out, "\"date\":\"" + rows[260].date.to_string() + "\""));
+}
+
 TEST_CASE("DE-13: the newest bar is pending at info until the bars after it are in") {
   std::vector<Row> rows = walk(300, 50.0, 0.015, 1e6, 9);
   scale_bar(rows.back(), 100.0);
