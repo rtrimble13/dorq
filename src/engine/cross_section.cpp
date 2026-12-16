@@ -40,14 +40,15 @@ bool covers(const Violation& v, Date date) {
 
 }  // namespace
 
-CrossSection::CrossSection(const Calendar& calendar, const CohortSettings& cohort,
+CrossSection::CrossSection(const Calendar& calendar, CohortSettings cohort,
                            const SeverityThresholds& thresholds, const CoverageSettings& coverage,
-                           std::optional<Date> as_of)
+                           std::optional<Date> as_of, GapReport gap_report)
     : calendar_(calendar),
-      cohort_(cohort),
+      cohort_(std::move(cohort)),
       thresholds_(thresholds),
       coverage_(coverage),
       as_of_given_(as_of.has_value()),
+      gap_report_(gap_report),
       expected_(day_count() + 1, 0),
       missing_(day_count() + 1, 0),
       healthy_misses_(day_count() + 1, 0.0),
@@ -75,9 +76,41 @@ void CrossSection::add(CrossSummary summary) {
   }
   summary.moved.clear();
   summary.band_moves.clear();
+  // DE-21: the series' blocks and misses, tallied in its group by session.
+  std::size_t group = 0;
+  if (summary.daily && summary.cohort) {
+    const auto [it, added] = group_index_.try_emplace(summary.load_group, groups_.size());
+    if (added) {
+      group_names_.push_back(summary.load_group);
+      groups_.emplace_back();
+    }
+    group = it->second;
+    GroupDays& days = groups_[group];
+    for (const auto& [first, last, density] : summary.blocks) {
+      const std::size_t bin = miss_bin(1.0 - density);
+      days.at(first.days()).expected.at(bin) += 1;
+      days.at(last.days() + 1).expected.at(bin) -= 1;
+    }
+    // A run of k sessions with no bar has no bar on every span of up to kMaxSpan
+    // sessions inside it, tallied from the span's first session.
+    const std::vector<MissNote>& misses = summary.misses;
+    for (std::size_t a = 0; a < misses.size(); ++a) {
+      SessionTally& tally = days.at(misses[a].date.days());
+      for (std::size_t span = 1; span <= kMaxSpan && a + span <= misses.size() &&
+                                 misses[a + span - 1].run == misses[a].run;
+           ++span) {
+        tally.missing.at(span - 1).at(misses[a].bin) += 1;
+      }
+    }
+  }
+  series_group_.push_back(group);
   CrossSummary tail = summary;
   tail.confident_ranges.clear();
   tail.confident_missing.clear();
+  tail.blocks.clear();
+  if (!tail.missing_run) {
+    tail.misses.clear();
+  }
   tails_.push_back(std::move(tail));
   if (!summary.daily) {
     return;
@@ -581,6 +614,329 @@ std::vector<Violation> CrossSection::load_cohorts(std::vector<SeriesResult>& res
   return out;
 }
 
+SessionTally& CrossSection::GroupDays::at(std::int32_t day) {
+  if (days.empty()) {
+    base = day;
+  }
+  if (day < base) {
+    days.insert(days.begin(), static_cast<std::size_t>(base - day), SessionTally{});
+    base = day;
+  }
+  const auto index = static_cast<std::size_t>(day - base);
+  if (index >= days.size()) {
+    days.resize(index + 1);
+  }
+  return days[index];
+}
+
+namespace {
+
+// The P(hit) above which a series is named a failed load's member.
+constexpr double kMemberHit = 0.5;
+
+// The most probable failures first (the longer on a tie), then those clear of
+// every one kept; in date order.
+std::vector<CrossSection::GroupFailure> keep_clear(
+    std::vector<CrossSection::GroupFailure> candidates) {
+  using Failure = CrossSection::GroupFailure;
+  std::stable_sort(candidates.begin(), candidates.end(), [](const Failure& a, const Failure& b) {
+    if (a.judgement.posterior != b.judgement.posterior) {
+      return a.judgement.posterior > b.judgement.posterior;
+    }
+    return a.span > b.span;
+  });
+  std::vector<Failure> kept;
+  for (Failure& c : candidates) {
+    const bool clear = std::none_of(kept.begin(), kept.end(), [&c](const Failure& k) {
+      return c.first <= k.last && k.first <= c.last;
+    });
+    if (clear) {
+      kept.push_back(std::move(c));
+    }
+  }
+  std::sort(kept.begin(), kept.end(),
+            [](const Failure& a, const Failure& b) { return a.first < b.first; });
+  return kept;
+}
+
+// What healthy feeds leave missing over a span at a thin day's intensity, one sd
+// below the usual: a candidate span must beat it.
+double thin_day_misses(const SessionTally& tally, std::size_t span, double exposure,
+                       const FailureModel& model) {
+  const double power =
+      std::exp(-model.thin_day_sd / std::sqrt(static_cast<double>(span))) * exposure;
+  double thin_day = 0.0;
+  for (std::size_t b = 0; b < kMissBins; ++b) {
+    thin_day += tally.expected.at(b) * (std::pow(bin_q(b), power) + model.own_outage);
+  }
+  return thin_day;
+}
+
+}  // namespace
+
+FailureModel CrossSection::failure_model() const {
+  return {.prior = cohort_.failure_prior,
+          .thin_day_sd = cohort_.thin_day_sd,
+          .own_outage = coverage_.outage_start / (coverage_.outage_start + coverage_.outage_end)};
+}
+
+// Every span of 1 to kMaxSpan sessions from the session `i` days after the
+// group's base whose members with no bar on all of it beat what a thin day's
+// healthy feeds leave, judged; those at info or above.
+void CrossSection::span_candidates(std::size_t g, std::size_t i, const SessionTally& tally,
+                                   const std::vector<Date>& skip,
+                                   std::vector<GroupFailure>& out) const {
+  const FailureModel model = failure_model();
+  const Date first = Date::from_days(groups_[g].base + static_cast<std::int32_t>(i));
+  Date last = first;
+  double exposure = 0.0;
+  for (std::size_t span = 1; span <= kMaxSpan; ++span) {
+    if (span > 1) {
+      const auto next = calendar_.next_session(last);
+      if (!next) {
+        return;
+      }
+      last = *next;
+    }
+    exposure += calendar_.is_half_day(last) ? 0.5 : 1.0;
+    std::int32_t missing = 0;
+    for (std::size_t b = 0; b < kMissBins; ++b) {
+      missing += tally.missing.at(span - 1).at(b);
+    }
+    if (missing < cohort_.min_series) {
+      return;  // a longer span has no more
+    }
+    if (stats::poisson_upper_tail(missing, thin_day_misses(tally, span, exposure, model)) > 0.05) {
+      continue;
+    }
+    const FailureJudgement judgement = judge_failure(tally, span, exposure, model);
+    if (!thresholds_.for_probability(judgement.posterior)) {
+      continue;
+    }
+    // A span the dense test reported already: that cohort's members are its own,
+    // and DQ303 reports it once.
+    const bool reported =
+        std::any_of(skip.begin(), skip.end(), [&](Date d) { return first <= d && d <= last; });
+    out.push_back({.group = g,
+                   .first = first,
+                   .last = last,
+                   .span = span,
+                   .judgement = judgement,
+                   .members = {},
+                   .reported = reported});
+  }
+}
+
+std::vector<CrossSection::GroupFailure> CrossSection::find_failures(
+    const std::vector<Date>& skip) const {
+  std::vector<GroupFailure> failures;
+  for (std::size_t g = 0; g < groups_.size(); ++g) {
+    const GroupDays& group = groups_[g];
+    std::vector<GroupFailure> candidates;
+    SessionTally running;  // the expected members, summed from the differences
+    for (std::size_t i = 0; i < group.days.size(); ++i) {
+      SessionTally tally = group.days[i];
+      for (std::size_t b = 0; b < kMissBins; ++b) {
+        running.expected.at(b) += tally.expected.at(b);
+        tally.expected.at(b) = running.expected.at(b);
+      }
+      if (calendar_.is_session(Date::from_days(group.base + static_cast<std::int32_t>(i)))) {
+        span_candidates(g, i, tally, skip, candidates);
+      }
+    }
+    std::vector<GroupFailure> kept = keep_clear(std::move(candidates));
+    failures.insert(failures.end(), std::make_move_iterator(kept.begin()),
+                    std::make_move_iterator(kept.end()));
+  }
+  return failures;
+}
+
+// One series' runs: a run with no bar over all of a failure's sessions was
+// probably hit by it, as well as by any outage of its own. Both ways: a report
+// inside the failure's sessions is its member's, at info (DQ303 reports it once),
+// however dense or thin the series; a longer run is the series' own outage, made
+// more probable by the failure.
+void CrossSection::raise_member(std::size_t s, const FailureIndex& on,
+                                std::vector<GroupFailure>& failures,
+                                std::vector<SeriesResult>& results) const {
+  const CrossSummary& t = tails_[s];
+  struct Raised {
+    double own = 0.0;
+    double p = 0.0;
+    std::optional<std::size_t> failure;
+  };
+  // Per run, or per session as [coverage] report says: the highest P and the
+  // failure that raised it.
+  std::map<std::pair<std::uint32_t, std::int32_t>, Raised> raised;
+  std::vector<std::size_t> named;  // the failures this series is a member of
+  for (const MissNote& miss : t.misses) {
+    double hit = 0.0;
+    std::optional<std::size_t> by;
+    const auto it = on.find({series_group_[s], miss.date.days()});
+    // A failure the dense test reported: its members are that cohort's.
+    if (it != on.end() && !failures[it->second].reported) {
+      GroupFailure& failure = failures[it->second];
+      const RunNote* run = t.missing_run ? &t.runs[miss.run] : nullptr;
+      // Without its runs (DQ301 off), the miss on the failure's first session
+      // stands for the run.
+      const bool all = run != nullptr ? run->first <= failure.first && failure.last <= run->last
+                                      : miss.date == failure.first;
+      if (all) {
+        hit = failure.judgement.posterior * failure.judgement.hit.at(miss.bin);
+        by = it->second;
+        if (failure.judgement.hit.at(miss.bin) >= kMemberHit &&
+            std::find(named.begin(), named.end(), it->second) == named.end()) {
+          named.push_back(it->second);
+          failure.members.push_back(s);
+        }
+      }
+    }
+    const double own = miss.own_p;
+    const double p = 1.0 - (1.0 - own) * (1.0 - hit);
+    const std::int32_t at = gap_report_ == GapReport::kRun ? -1 : miss.date.days();
+    Raised& r = raised[{miss.run, at}];
+    r.own = std::max(r.own, own);
+    if (p > r.p) {
+      r.p = p;
+      r.failure = by ? by : r.failure;
+    }
+  }
+  if (!t.missing_run) {
+    return;
+  }
+  for (const auto& [key, r] : raised) {
+    if (r.failure) {
+      raise_report(s, t.runs[key.first], key.second, r.own, r.p, failures[*r.failure], results);
+    }
+  }
+}
+
+// A member's DQ301 report (a run, or with `day` >= 0 one session of it) with the
+// failure in its posterior: `p` against `own` alone.
+void CrossSection::raise_report(std::size_t s, const RunNote& run, std::int32_t day, double own,
+                                double p, const GroupFailure& failure,
+                                std::vector<SeriesResult>& results) const {
+  const bool whole = day < 0;
+  const Date first = whole ? run.first : Date::from_days(day);
+  const Date last = whole ? run.last : first;
+  const bool member = failure.first <= first && last <= failure.last;
+  auto severity = thresholds_.for_probability(p);
+  if (!severity || (!member && thresholds_.for_probability(own) == severity)) {
+    return;
+  }
+  if (member) {
+    severity = Severity::kInfo;
+  }
+  // DQ301's own report of it, if it made one, gives way to the raised one.
+  std::erase_if(results[s].violations,
+                [&](const Violation& v) { return v.check->code == "DQ301" && v.date == first; });
+  Violation v = missing_run_violation(*severity,
+                                      {.first = first,
+                                       .last = last,
+                                       .sessions = whole ? run.sessions : 1,
+                                       .run_first = run.first,
+                                       .run_last = run.last,
+                                       .observed_density = run.observed_density,
+                                       .density = run.density,
+                                       .density_from_volume = run.density_from_volume,
+                                       .median_volume = run.median_volume},
+                                      p);
+  const std::string& name = group_names_[failure.group];
+  std::string load = "the failed load of ";
+  load += name.empty() ? std::string{"the input"} : name;
+  load += " on " + failure.first.to_string();
+  if (failure.last != failure.first) {
+    load += ".." + failure.last.to_string();
+  }
+  if (member) {
+    v.message += "; part of the DQ303 cohort on " + failure.first.to_string() + " (" + load + ")";
+  } else {
+    v.message += "; with " + load + " (DQ303)";
+  }
+  v.message += ", against " + format_probability(own) + " alone";
+  v.detail.push_back({"p_own", own});
+  v.detail.push_back({"cohort_date", failure.first.to_string()});
+  if (!name.empty()) {
+    v.detail.push_back({"cohort_group", name});
+  }
+  results[s].violations.push_back(std::move(v));
+}
+
+Violation CrossSection::failure_violation(const GroupFailure& failure,
+                                          const std::vector<SeriesResult>& results) const {
+  const FailureJudgement& j = failure.judgement;
+  const std::string& name = group_names_[failure.group];
+  Violation v;
+  v.check = &find_check("DQ303")->info();
+  // A candidate is at info or above (span_candidates).
+  v.severity = thresholds_.for_probability(j.posterior).value_or(Severity::kInfo);
+  v.date = failure.first;
+  if (failure.last != failure.first) {
+    v.end_date = failure.last;
+  }
+  v.p_error = j.posterior;
+  v.message = with_commas(j.missing) + " of " + with_commas(j.expected) + " series";
+  if (!name.empty()) {
+    v.message += " in " + name;
+  }
+  v.message += " have no bar on ";
+  v.message +=
+      failure.span == 1 ? std::string{"this session"} : std::to_string(failure.span) + " sessions";
+  v.message += ", where healthy feeds would leave ";
+  v.message += j.expected_misses < 0.05
+                   ? std::string{"under 0.1"}
+                   : "about " + format_number(std::round(j.expected_misses * 10.0) / 10.0);
+  v.message += ", thin ones included; P(failed load) = " + format_probability(j.posterior) +
+               ": one failed load, not " + with_commas(j.missing) + " separate gaps";
+  if (!failure.members.empty()) {
+    v.message += ": " + member_names(results, failure.members);
+  }
+  std::string ids;
+  for (std::size_t m = 0; m < failure.members.size(); ++m) {
+    ids += (m == 0 ? "" : ",") + results[failure.members[m]].id;
+  }
+  v.detail = {{"series_missing", std::int64_t{j.missing}},
+              {"series_expected", std::int64_t{j.expected}},
+              {"expected_missing", j.expected_misses},
+              {"sessions", static_cast<std::int64_t>(failure.span)},
+              {"p_failed_load", j.posterior},
+              {"share_hit", j.hit_share},
+              {"members", ids},
+              {"calendar", calendar_.description()}};
+  if (!name.empty()) {
+    v.detail.push_back({"group", name});
+    v.key = {{"group", name}};
+  }
+  return v;
+}
+
+std::vector<Violation> CrossSection::group_failures(std::vector<SeriesResult>& results,
+                                                    const std::vector<Date>& skip) const {
+  std::vector<GroupFailure> failures = find_failures(skip);
+  if (failures.empty()) {
+    return {};
+  }
+  // The failure each group's sessions belong to.
+  FailureIndex on;
+  for (std::size_t f = 0; f < failures.size(); ++f) {
+    for (Date d = failures[f].first; d <= failures[f].last; d = Date::from_days(d.days() + 1)) {
+      on[{failures[f].group, d.days()}] = f;
+    }
+  }
+  for (std::size_t s = 0; s < tails_.size() && s < results.size(); ++s) {
+    if (tails_[s].daily && tails_[s].cohort) {
+      raise_member(s, on, failures, results);
+    }
+  }
+  std::vector<Violation> out;
+  for (const GroupFailure& failure : failures) {
+    if (!failure.reported) {
+      out.push_back(failure_violation(failure, results));
+    }
+  }
+  return out;
+}
+
 std::vector<Violation> CrossSection::finalize(std::vector<SeriesResult>& results) {
   std::vector<Violation> cohort_violations = cohort_moves(results);
   std::vector<Violation> revisions = revision_cohorts(results);
@@ -627,7 +983,13 @@ std::vector<Violation> CrossSection::finalize(std::vector<SeriesResult>& results
     if (k < cohort_.min_series) {
       continue;
     }
-    const double lambda = std::max(0.0, healthy) + expected * stationary_outage;
+    double lambda = std::max(0.0, healthy) + expected * stationary_outage;
+    const Date day = Date::from_days(kFirstDay.days() + static_cast<std::int32_t>(d));
+    if (calendar_.is_half_day(day)) {
+      // A half day's healthy misses: q^0.5 each, at most sqrt(n * sum q) in all.
+      lambda = std::max(
+          lambda, std::sqrt(std::max(0.0, healthy) * expected) + expected * stationary_outage);
+    }
     const double tail = stats::poisson_upper_tail(k, lambda);
     if (tail > cohort_.max_tail) {
       continue;
@@ -656,6 +1018,9 @@ std::vector<Violation> CrossSection::finalize(std::vector<SeriesResult>& results
                 {"calendar", calendar_.description()}};
     cohort_violations.push_back(std::move(v));
   }
+  std::vector<Violation> groups = group_failures(results, cohort_dates);
+  cohort_violations.insert(cohort_violations.end(), std::make_move_iterator(groups.begin()),
+                           std::make_move_iterator(groups.end()));
   const auto in_cohort = [&cohort_dates](Date date) {
     return std::binary_search(cohort_dates.begin(), cohort_dates.end(), date);
   };
@@ -672,7 +1037,11 @@ std::vector<Violation> CrossSection::finalize(std::vector<SeriesResult>& results
     // run that merely contains one is still its own outage.
     if (!cohort_dates.empty()) {
       for (Violation& v : result.violations) {
-        if (v.check->code != "DQ301" || !v.date) {
+        // Not a report the latent failure raised (DE-21): a thin member the dense
+        // test did not count.
+        if (v.check->code != "DQ301" || !v.date ||
+            std::any_of(v.detail.begin(), v.detail.end(),
+                        [](const DetailField& f) { return f.key == "p_own"; })) {
           continue;
         }
         const auto covered = std::count_if(cohort_dates.begin(), cohort_dates.end(),

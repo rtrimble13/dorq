@@ -1,0 +1,7 @@
+# The settings the feeds gate runs dorq with (tests/synth_feeds_gate.cmake): the
+# synthetic gate's, with each venue's load judged on its own (DE-21), as a caller
+# that passes --meta with an exchange would.
+include = ["dorq.toml"]
+
+[coverage]
+cohort_by = ["exchange"]

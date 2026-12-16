@@ -264,6 +264,19 @@ CoveragePatch read_coverage(const toml::table& table, const std::string& where,
       global->cohort.confident_density = read_double(node, where, path, 0.0, 1.0);
     } else if (global != nullptr && key == "cohort_move_max_tail") {
       global->cohort.move_max_tail = read_double(node, where, path, 0.0, 1.0);
+    } else if (global != nullptr && key == "cohort_by") {
+      global->cohort.by.clear();
+      for (const std::string& field : read_string_list(node, where, path)) {
+        if (field != "exchange" && field != "asset_type" && field != "peer_group") {
+          fail(where, node,
+               "\"" + path + "\" names --meta fields: exchange, asset_type or peer_group");
+        }
+        global->cohort.by.push_back(field);
+      }
+    } else if (global != nullptr && key == "cohort_failure_prior") {
+      global->cohort.failure_prior = read_double(node, where, path, 1e-12, 0.5);
+    } else if (global != nullptr && key == "cohort_thin_day_sd") {
+      global->cohort.thin_day_sd = read_double(node, where, path, 0.0, 2.0);
     } else {
       fail(where, node, "unknown key \"" + path + "\"");
     }
@@ -1984,6 +1997,22 @@ std::string render(const Config& config, bool all_sections) {
   out += "\ncohort_max_tail = " + format_number(config.cohort.max_tail);
   out += "\nconfident_density = " + format_number(config.cohort.confident_density);
   out += "\ncohort_move_max_tail = " + format_number(config.cohort.move_max_tail) + "\n";
+  // DE-21's keys, left out of config_hash at their defaults.
+  const CohortSettings cohort_defaults;
+  if (all_sections || !config.cohort.by.empty()) {
+    out += "cohort_by = [";
+    for (std::size_t i = 0; i < config.cohort.by.size(); ++i) {
+      out += i == 0 ? "" : ", ";
+      append_toml_string(out, config.cohort.by[i]);
+    }
+    out += "]\n";
+  }
+  if (all_sections || config.cohort.failure_prior != cohort_defaults.failure_prior) {
+    out += "cohort_failure_prior = " + format_number(config.cohort.failure_prior) + "\n";
+  }
+  if (all_sections || config.cohort.thin_day_sd != cohort_defaults.thin_day_sd) {
+    out += "cohort_thin_day_sd = " + format_number(config.cohort.thin_day_sd) + "\n";
+  }
 
   PricePatch price = full_patch(config.price);
   // DE-13's settings are left out of config_hash where they hold their defaults,
@@ -2228,6 +2257,9 @@ cohort_min_series = 3         # DQ303: fewest missing series that make a cohort
 cohort_max_tail = 1e-06       # DQ303: Poisson tail probability at or below which
 confident_density = 0.95      # DQ303: a series counts as expected above this density
 cohort_move_max_tail = 0.0001 # DQ601: Poisson tail at or below which a cohort beats chance
+cohort_by = []                # DQ303: the --meta fields a load fails by; none, the whole input
+cohort_failure_prior = 0.01   # DQ303: P(a group's load fails on a session)
+cohort_thin_day_sd = 0.3      # DQ303: a session's trading intensity, sd of its log
 
 [price]
 # DQ2xx: how suspicious bars are found and judged (doc/checks/DQ201.md).

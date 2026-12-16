@@ -84,6 +84,9 @@ report = "run"        # DQ301: or "session"           (global only)
 cohort_min_series = 3 # DQ303                          (global only)
 cohort_max_tail = 1e-06                              # (global only)
 confident_density = 0.95                             # (global only)
+cohort_by = []        # DQ303's groups: exchange, asset_type, peer_group (global only)
+cohort_failure_prior = 0.01  # DQ303: P(a group's load fails), per span (global only)
+cohort_thin_day_sd = 0.3     # DQ303: sd of a session's log trading intensity (global only)
 cohort_move_max_tail = 0.0001  # DQ601: the Poisson tail a cohort must beat (global only)
 
 [price]               # DQ2xx; see doc/checks/DQ201.md for the model

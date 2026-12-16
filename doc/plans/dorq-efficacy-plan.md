@@ -164,7 +164,7 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | | [DE-13](https://github.com/rtrimble13/dorq/issues/45) | Provisional means pending: with the evidence after a bar missing, report at info unless the posterior without those terms reaches the error band and an independent term agrees (OHLC inconsistency, zero volume on a liquid series, an implausible level, peers). `kBlockDecay` and `revert_max_bars` become calibratable | M | merged: [#59](https://github.com/rtrimble13/dorq/pull/59), released in 0.16.0 (§4.1) |
 | | [DE-14](https://github.com/rtrimble13/dorq/issues/46) | DQ403, DQ107 and DQ705 become models (pooled rates across class, move size against the grid, an indicative-quote hypothesis) or default to info; their priors move to config | M | merged: [#61](https://github.com/rtrimble13/dorq/pull/61), released in 0.16.0 (§4.1) |
 | | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars, from the caller's Phase 1 audit: a calibrated `p_error` (no 1.0 without deterministic evidence); DQ501 conditioned on the series' liquidity; DQ401, DQ202 and DQ205 weigh whether an old segment is internally consistent; DQ703 and DQ701 below certainty when the recorded split matches | M | ⬜ |
-| 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | ⬜ |
+| 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | 🔄 on branch `claude/de-21-cross-evidence`, for 0.22.0 (§4.1) |
 | | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | 🔄 on branch `claude/de-22-source-load`, for 0.19.0 (§4.1) |
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | 🔄 on branch `claude/de-23-dq916-partial`, for 0.21.0 (§4.1) |
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
@@ -202,7 +202,7 @@ is re-measured. The next phase starts from that evidence, not from this table.
     a cycle on a release carrying DE-13. On fafnir's 15 nights, 62 of 96 DQ201 warn+
     reports were provisional; those that the bar itself does not settle move to info.
   - Not in DE-13: DQ701-DQ704's provisional findings stay at most warn, and DQ601
-    still leaves provisional moves out (DE-21).
+    still leaves provisional moves out (DE-21; taken in since).
 - **2026-11-24.** DE-14 is implemented on `claude/wizardly-einstein-pgcegr`, for
   0.16.0. DQ403, DQ107 and DQ705 become models; their priors move to `[priors]`
   (`lost_volume`, `indicative_quote`, `copied_bar`, `dividend_slip`) and DQ403's
@@ -349,6 +349,32 @@ is re-measured. The next phase starts from that evidence, not from this table.
     unchanged. The 3 missed have no Q4 and mixed-sign key flows.
   - **Effect on the audit: not yet measured.** The next statements cycle on 0.21.0
     measures it against the 821 ytd labels.
+- **2026-12-16.** DE-21 is implemented on `claude/de-21-cross-evidence`, for
+  0.22.0, on top of DE-22 (and after DE-23, which took 0.21.0).
+  - DQ303's latent load failure, per group and span of 1-5 sessions: groups from
+    `[coverage] cohort_by` (`exchange`, `asset_type`, `peer_group` from `--meta`;
+    the whole input by default). Every expected member counts, thin ones included,
+    at its own chance of no bar; the posterior weighs a failure that hits a share of
+    them against independent misses under a common trading intensity (a thin day,
+    `cohort_thin_day_sd` 0.3, over √span), with prior `cohort_failure_prior` 0.01.
+    The report names its members (`members`).
+  - Both ways into DQ301: a member's run inside the failure is the failure's, at
+    info with its raised and its own P(outage); a longer run is its own outage at
+    the raised posterior. The dense test's cohorts are as before.
+  - DQ601 takes the newest bar's moves: a family splitting on its first night is one
+    DQ601 and a provisional DQ203 per member, at warn.
+  - XNYS half days (`Calendar::is_half_day`): a healthy feed's chance of no bar is
+    q^0.5 there, in DQ301's model, the latent failure and the dense test.
+  - dorq-synth `feeds`: two partial outages over thin funds and a family split on
+    the newest bar; half days and thin days as hard negatives. `ctest -R
+    synth.feeds` gates it (tools/synth/gates-feeds.txt).
+  - Synthetic effect (seeds 1-6): 11 of 12 outages found as DQ303, none false; every
+    member of those found named; the family split found each time, with 3-4 of 4
+    DQ203s at warn. No DQ303 on a half or thin day. Bars golden: only the last
+    digits of a few long runs' densities move (the half days); the text output is
+    unchanged.
+  - **Effect on the audit: not yet measured.** fafnir's DE-25 passes the peer
+    groups; fafnir sets `cohort_by = ["exchange"]` in its own config to use it.
 
 ## 5. Generality rules for this plan
 

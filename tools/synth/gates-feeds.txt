@@ -1,0 +1,29 @@
+# dorq-synth's feeds universe (DE-21; `dorq-synth feeds`): 40 thin funds on one
+# venue, in ten families of four, and 30 liquid names on another, scored by
+# tests/synth_feeds_gate.cmake on seeds 1 and 2 with tools/synth/feeds.toml.
+# Same format as gates.txt, plus `<fault kind> recall` and `<hard negative> max`.
+#
+# Two partial-feed outages on the funds' venue: 8 funds for 3 sessions and 5 for
+# 2. Each is one DQ303, at warn or above, naming its members, thin ones included;
+# each member's DQ301 is at info, part of it (tests/synth_feeds_gate.cmake holds
+# the members named). A 2-session outage over 5 funds is at the edge of what can
+# be told from a thin day (seeds 3 to 6 find it on 3 of 4), hence recall 0.5.
+DQ303 precision 1.0
+DQ303 recall 0.5
+group_load_failure recall 0.5
+# DQ301 at warn: a member's run that goes on past the outage (its own outage, made
+# more probable by the load's), and the funds' own rare gaps.
+DQ301 max 5
+# The last family splits 2:1 on the newest bar: one DQ601 and a DQ203 per member
+# that night, at warn, with no bars after it yet.
+DQ601 precision 1.0
+DQ601 recall 1.0
+DQ203 precision 1.0
+DQ203 recall 0.75
+family_split recall 0.75
+# Thin market-wide days: half days (at half a session's trading) and three days
+# at 0.6 of it. No DQ303 on them. Seed 1 has one fund's own gap of two sessions
+# across Christmas Eve (a 1 in 250 event at its density), which DQ301 reports on
+# its own evidence; hence max 1 on half days.
+hn_half_day max 1
+hn_thin_day max 0

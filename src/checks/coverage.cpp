@@ -211,40 +211,55 @@ const CheckInfo& MissingRunCheck::info() const noexcept {
   return kInfo;
 }
 
+Violation missing_run_violation(Severity severity, const MissingRunFacts& facts, double p) {
+  static const MissingRunCheck kCheck;
+  std::string nearby =
+      "nearby the series has a bar on " + percent(facts.observed_density) + " of sessions";
+  if (facts.density_from_volume) {
+    nearby += " and trades a median " + whole_number(facts.median_volume) + " a day";
+  }
+  Violation v = make(kCheck.info(), severity, facts.first);
+  if (facts.last != facts.first) {
+    v.end_date = facts.last;
+  }
+  v.p_error = p;
+  v.message = (facts.sessions == 1 ? std::string{"1 session"}
+                                   : std::to_string(facts.sessions) + " sessions") +
+              " with no bar; " + nearby + "; P(feed outage) = " + format_probability(p);
+  v.detail = {{"sessions", std::int64_t{facts.sessions}},
+              {"run_first", facts.run_first.to_string()},
+              {"run_last", facts.run_last.to_string()},
+              {"nearby_density", facts.observed_density},
+              {"healthy_density", facts.density},
+              {"density_prior", std::string{facts.density_from_volume ? "volume" : "default"}},
+              {"p_outage", p}};
+  if (facts.density_from_volume) {
+    v.detail.push_back({"median_volume", facts.median_volume});
+  }
+  return v;
+}
+
 void MissingRunCheck::run(const SeriesContext& context, std::vector<Violation>& out) const {
   if (context.analysis == nullptr || !context.analysis->applicable) {
     return;
   }
   for (const MissingRun& run : context.analysis->runs) {
-    std::string nearby =
-        "nearby the series has a bar on " + percent(run.observed_density) + " of sessions";
-    if (run.density_from_volume) {
-      nearby += " and trades a median " + whole_number(run.median_volume) + " a day";
-    }
     const auto add = [&](Date first, Date last, int sessions, double p) {
       const auto severity = context.thresholds.for_probability(p);
       if (!severity) {
         return;
       }
-      Violation v = make(info(), *severity, first);
-      if (last != first) {
-        v.end_date = last;
-      }
-      v.p_error = p;
-      v.message =
-          (sessions == 1 ? std::string{"1 session"} : std::to_string(sessions) + " sessions") +
-          " with no bar; " + nearby + "; P(feed outage) = " + format_probability(p);
-      v.detail = {{"sessions", std::int64_t{sessions}},
-                  {"run_first", run.first.to_string()},
-                  {"run_last", run.last.to_string()},
-                  {"nearby_density", run.observed_density},
-                  {"healthy_density", run.density},
-                  {"density_prior", std::string{run.density_from_volume ? "volume" : "default"}},
-                  {"p_outage", p}};
-      if (run.density_from_volume) {
-        v.detail.push_back({"median_volume", run.median_volume});
-      }
-      out.push_back(std::move(v));
+      out.push_back(missing_run_violation(*severity,
+                                          {.first = first,
+                                           .last = last,
+                                           .sessions = sessions,
+                                           .run_first = run.first,
+                                           .run_last = run.last,
+                                           .observed_density = run.observed_density,
+                                           .density = run.density,
+                                           .density_from_volume = run.density_from_volume,
+                                           .median_volume = run.median_volume},
+                                          p));
     };
     if (context.gap_report == GapReport::kRun) {
       add(run.first, run.last, run.sessions, run.p_outage);

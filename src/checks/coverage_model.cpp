@@ -87,10 +87,17 @@ stats::Hmm2 outage_model(const CoverageSettings& settings, bool followed_by_bar)
 
 // Posterior P(outage) per session of a run of `k` missing sessions: a healthy feed
 // misses a session with probability 1 - density; an outage misses every session.
+// On a half day (`half`, one flag a session, or none) the exchange trades about
+// half as long, so a healthy feed misses with probability (1 - density)^0.5.
 std::vector<double> run_posterior(int k, double density, const CoverageSettings& settings,
-                                  bool followed_by_bar) {
-  const std::array<double, 2> miss = {log_or_floor(1.0 - density), 0.0};
-  const std::vector<std::array<double, 2>> emission(static_cast<std::size_t>(k), miss);
+                                  bool followed_by_bar, std::span<const std::uint8_t> half = {}) {
+  std::vector<std::array<double, 2>> emission(static_cast<std::size_t>(k),
+                                              {log_or_floor(1.0 - density), 0.0});
+  for (std::size_t i = 0; i < half.size() && i < emission.size(); ++i) {
+    if (half[i] != 0) {
+      emission[i][0] *= 0.5;
+    }
+  }
   return stats::posterior_state1(outage_model(settings, followed_by_bar), emission);
 }
 
@@ -107,6 +114,23 @@ class Prefix {
  private:
   std::vector<double> sum_;
 };
+
+// Each run's half days (DE-21), a flag a session; empty for a run with none.
+std::vector<std::vector<std::uint8_t>> run_half_days(const std::vector<MissingRun>& runs,
+                                                     const Calendar& calendar) {
+  std::vector<std::vector<std::uint8_t>> out(runs.size());
+  for (std::size_t r = 0; r < runs.size(); ++r) {
+    const std::vector<Date>& dates = runs[r].session_dates;
+    if (std::none_of(dates.begin(), dates.end(),
+                     [&calendar](Date d) { return calendar.is_half_day(d); })) {
+      continue;
+    }
+    for (const Date d : dates) {
+      out[r].push_back(calendar.is_half_day(d) ? 1 : 0);
+    }
+  }
+  return out;
+}
 
 }  // namespace
 
@@ -202,6 +226,7 @@ CoverageAnalysis analyze_coverage(const Series& series, const Calendar& calendar
     out.runs.push_back(std::move(run));
     i = end + 1;
   }
+  const std::vector<std::vector<std::uint8_t>> half_days = run_half_days(out.runs, calendar);
   std::vector<std::size_t> run_start;
   run_start.reserve(out.runs.size());
   for (const MissingRun& run : out.runs) {
@@ -222,7 +247,8 @@ CoverageAnalysis analyze_coverage(const Series& series, const Calendar& calendar
     const double present_w = present_sum.range(lo, hi);
     const double density =
         healthy_density(present_w, static_cast<double>(hi - lo) - present_w, evidence[b], settings);
-    const std::vector<double> p = run_posterior(out.runs[r].sessions, density, settings, true);
+    const std::vector<double> p =
+        run_posterior(out.runs[r].sessions, density, settings, true, half_days[r]);
     std::copy(p.begin(), p.end(), outage.begin() + static_cast<std::ptrdiff_t>(run_start[r]));
   }
   for (int pass = 0; pass < kEmPasses; ++pass) {
@@ -245,7 +271,7 @@ CoverageAnalysis analyze_coverage(const Series& series, const Calendar& calendar
       run.observed_density = present_w / static_cast<double>(hi - lo);
       run.density_from_volume = traded.present && run.density == 1.0 - traded.no_trade;
       run.median_volume = traded.median_volume;
-      run.session_p = run_posterior(run.sessions, run.density, settings, true);
+      run.session_p = run_posterior(run.sessions, run.density, settings, true, half_days[r]);
       run.p_outage = *std::max_element(run.session_p.begin(), run.session_p.end());
     }
     std::fill(outage.begin(), outage.end(), 0.0);
@@ -267,11 +293,12 @@ CoverageAnalysis analyze_coverage(const Series& series, const Calendar& calendar
     if (b + 1 == blocks) {
       out.tail_density = density;
     }
+    const std::size_t from = b * block;
+    const std::size_t to = std::min(n, (b + 1) * block) - 1;
+    out.blocks.emplace_back(dates[from], dates[to], density);
     if (density <= confident_density) {
       continue;
     }
-    const std::size_t from = b * block;
-    const std::size_t to = std::min(n, (b + 1) * block) - 1;
     out.confident_ranges.emplace_back(dates[from], dates[to], density);
     for (std::size_t i = from; i <= to; ++i) {
       if (present[i] == 0.0) {
