@@ -791,7 +791,7 @@ void CrossSection::raise_member(std::size_t s, const FailureIndex& on,
         }
       }
     }
-    const double own = miss.own_p;
+    const auto own = static_cast<double>(miss.own_p);
     const double p = 1.0 - (1.0 - own) * (1.0 - hit);
     const std::int32_t at = gap_report_ == GapReport::kRun ? -1 : miss.date.days();
     Raised& r = raised[{miss.run, at}];
@@ -830,17 +830,18 @@ void CrossSection::raise_report(std::size_t s, const RunNote& run, std::int32_t 
   // DQ301's own report of it, if it made one, gives way to the raised one.
   std::erase_if(results[s].violations,
                 [&](const Violation& v) { return v.check->code == "DQ301" && v.date == first; });
-  Violation v = missing_run_violation(*severity,
-                                      {.first = first,
-                                       .last = last,
-                                       .sessions = whole ? run.sessions : 1,
-                                       .run_first = run.first,
-                                       .run_last = run.last,
-                                       .observed_density = run.observed_density,
-                                       .density = run.density,
-                                       .density_from_volume = run.density_from_volume,
-                                       .median_volume = run.median_volume},
-                                      p);
+  Violation v =
+      missing_run_violation(*severity,
+                            {.first = first,
+                             .last = last,
+                             .sessions = whole ? run.sessions : 1,
+                             .run_first = run.first,
+                             .run_last = run.last,
+                             .observed_density = static_cast<double>(run.observed_density),
+                             .density = static_cast<double>(run.density),
+                             .density_from_volume = run.density_from_volume,
+                             .median_volume = static_cast<double>(run.median_volume)},
+                            p);
   const std::string& name = group_names_[failure.group];
   std::string load = "the failed load of ";
   load += name.empty() ? std::string{"the input"} : name;
