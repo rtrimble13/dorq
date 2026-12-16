@@ -161,6 +161,18 @@ foreach(seed 1 2)
       "${CMAKE_CURRENT_SOURCE_DIR}/synth_newest_gate.cmake")
 endforeach()
 
+# The provenance gate (DE-22): bars with a source and a load date, and without.
+foreach(seed 1 2)
+  add_test(
+    NAME synth.provenance-seed-${seed}
+    COMMAND
+      "${CMAKE_COMMAND}" "-DSYNTH=$<TARGET_FILE:dorq-synth>" "-DDORQ=$<TARGET_FILE:dorq>"
+      "-DGATES=${PROJECT_SOURCE_DIR}/tools/synth/gates-provenance.txt"
+      "-DCONFIG=${PROJECT_SOURCE_DIR}/tools/synth/dorq.toml"
+      "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/synth-provenance-${seed}" "-DSEED=${seed}" -P
+      "${CMAKE_CURRENT_SOURCE_DIR}/synth_provenance_gate.cmake")
+endforeach()
+
 # The statements gate (DR-0903): dorq-synth's statements universe on the same two
 # seeds. The same seed gives the same files; every identity holds on the rows with
 # no fault; dorq reads every row; and the scores meet tools/synth/gates.txt.

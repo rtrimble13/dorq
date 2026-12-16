@@ -211,6 +211,14 @@ struct PriceSettings {
   // marks weighs this many bars against the series' own.
   double quote_steps = 1.0;
   double quote_strength = 50.0;
+  // Where the bars change source (DE-22, a `source` column): a move is a candidate
+  // at this two-sided tail probability, and the change is a Bayes factor of
+  // source_seam_bf for another source's history or a scale (and for a bad print when
+  // the source comes back within a block) against a real move; source_era_bf more
+  // when a later seam undoes the move.
+  double seam_tail_prob = 0.05;
+  double source_seam_bf = 30.0;
+  double source_era_bf = 10.0;
   PricePriors priors;
   // [calibration] p_error_map (from `dorq calibrate`): a monotone map from the
   // model's p_error to a calibrated one, as (raw, calibrated) knots in rising
@@ -242,6 +250,9 @@ struct PricePatch {
   std::optional<double> dividend_amount_tolerance;
   std::optional<double> quote_steps;
   std::optional<double> quote_strength;
+  std::optional<double> seam_tail_prob;
+  std::optional<double> source_seam_bf;
+  std::optional<double> source_era_bf;
   // [priors]
   std::optional<double> market_move;
   std::optional<double> bad_print;

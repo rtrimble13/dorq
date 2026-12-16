@@ -108,7 +108,8 @@ std::span<const Check* const> all_checks() {
   static const StatementsMissing kStatementsMissing;
   static const ReportingCurrency kReportingCurrency;
   static const RevisionCohort kRevisionCohort;
-  static const std::array<const Check*, 53> kChecks = {&kOhlcBounds,
+  static const LoadCohort kLoadCohort;
+  static const std::array<const Check*, 54> kChecks = {&kOhlcBounds,
                                                        &kNonPositive,
                                                        &kDuplicateDate,
                                                        &kMissingField,
@@ -129,6 +130,7 @@ std::span<const Check* const> all_checks() {
                                                        &kCohort,
                                                        &kStale,
                                                        &kFrequencyGap,
+                                                       &kLoadCohort,
                                                        &kVolumeShift,
                                                        &kVolumeSpike,
                                                        &kZeroVolumeMove,

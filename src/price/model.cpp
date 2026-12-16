@@ -207,6 +207,8 @@ struct Candidate {
   // series).
   std::optional<double> log_range;
   std::optional<double> range_vs_typical;
+  // The bars change source between the bar before and this one (DE-22).
+  bool seam = false;
 };
 
 // What the volume terms saw, for the DQ203 gate and DQ601's market-like moves.
@@ -458,7 +460,66 @@ class Scorer {
     if (has_ohlc_ && close_outside_range(t)) {
       return true;
     }
-    return tail(r, move_sd(sigma(t, 0), t - 1, t)) < settings_.candidate_tail_prob;
+    const double tail_prob = tail(r, move_sd(sigma(t, 0), t - 1, t));
+    // A move where the bars change source is judged at a lower bar (DE-22): a
+    // vendor's history at another level joins at a 10-50% step that is no outlier.
+    if (seam_at(t) && tail_prob < settings_.seam_tail_prob) {
+      return true;
+    }
+    return tail_prob < settings_.candidate_tail_prob;
+  }
+
+  // Whether the bars change source between bar t-1 and bar t (DE-22): both name
+  // one, and not the same one.
+  [[nodiscard]] bool seam_at(std::size_t t) const {
+    if (!series_.has_source() || t == 0 || t >= n_) {
+      return false;
+    }
+    const std::string_view before = series_.source_of(f_.row[t - 1]);
+    const std::string_view after = series_.source_of(f_.row[t]);
+    return !before.empty() && !after.empty() && before != after;
+  }
+
+  // The seam that closes the era this seam opens: the next seam back to the source
+  // before t, when its move undoes t's within an ordinary move of each. nullopt
+  // when there is none, or another source comes between.
+  [[nodiscard]] std::optional<std::size_t> era_close(std::size_t t) const {
+    const std::string_view home = series_.source_of(f_.row[t - 1]);
+    const std::string_view away = series_.source_of(f_.row[t]);
+    for (std::size_t u = t + 1; u < n_; ++u) {
+      const std::string_view s = series_.source_of(f_.row[u]);
+      if (s == away || s.empty()) {
+        continue;
+      }
+      if (s != home) {
+        return std::nullopt;
+      }
+      return undoes(t, u) ? std::optional<std::size_t>{u} : std::nullopt;
+    }
+    return std::nullopt;
+  }
+  // The seam that opened the era this seam closes, as era_close looks forward.
+  [[nodiscard]] std::optional<std::size_t> era_open(std::size_t t) const {
+    const std::string_view home = series_.source_of(f_.row[t]);
+    const std::string_view away = series_.source_of(f_.row[t - 1]);
+    for (std::size_t u = t - 1; u >= 1; --u) {
+      const std::string_view s = series_.source_of(f_.row[u - 1]);
+      if (s == away || s.empty()) {
+        continue;
+      }
+      if (s != home) {
+        return std::nullopt;
+      }
+      return undoes(u, t) ? std::optional<std::size_t>{u} : std::nullopt;
+    }
+    return std::nullopt;
+  }
+  [[nodiscard]] bool undoes(std::size_t open, std::size_t close) const {
+    const double sd_open = move_sd(sigma(open, 0), open - 1, open);
+    const double sd_close = move_sd(sigma(close, 0), close - 1, close);
+    const double r_open = f_.ret[open];
+    return std::fabs(r_open) > 2.0 * sd_open &&
+           std::fabs(r_open + f_.ret[close]) <= 2.0 * std::hypot(sd_open, sd_close);
   }
 
   [[nodiscard]] bool close_outside_range(std::size_t t) const {
@@ -511,6 +572,7 @@ class Scorer {
                     VolumeShift& shift) const;
   [[nodiscard]] std::optional<Term> plausibility_term(const Candidate& c) const;
   [[nodiscard]] std::optional<Term> precision_term(const Candidate& c) const;
+  void seam_terms(const Candidate& c, PriceFinding& out, std::vector<Term>& terms) const;
   void segment_terms(const Candidate& c, std::vector<Term>& terms) const;
 
   const Series& series_;
@@ -540,6 +602,7 @@ Candidate Scorer::candidate(std::size_t t) const {
   c.this_close = close(t);
   c.grid = price_grid(t - 1, t);
   c.row = f_.row[t];
+  c.seam = seam_at(t);
   c.on_file = has_ohlc_ ? split_between(t) : std::nullopt;
   // A dividend comes off the price at its ex-date. One smaller than an ordinary
   // move explains nothing a real move does not, and would only dilute the errors'
@@ -588,7 +651,9 @@ void Scorer::applicable(const Candidate& c, std::array<bool, kCount>& on) const 
   on.at(idx(H::kTickMove)) = ticks <= 2.5;
   on.at(idx(H::kBadClose)) = c.bar_ohl;
   on.at(idx(H::kUnreportedSplit)) = has_ohlc_ && !splits_.empty();
-  on.at(idx(H::kHistorySegment)) = c.elapsed >= settings_.segment_gap;
+  // After a long gap another security's history may continue; where the bars
+  // change source, another source's (DE-22).
+  on.at(idx(H::kHistorySegment)) = c.elapsed >= settings_.segment_gap || c.seam;
   on.at(idx(H::kExplainedSplit)) = c.on_file.has_value();
   on.at(idx(H::kExplainedDividend)) = c.dividend.has_value();
   // A NAV-priced fund falling 2% to 35% with no dividend on file to explain it.
@@ -1035,6 +1100,43 @@ std::optional<Term> Scorer::precision_term(const Candidate& c) const {
   return term;
 }
 
+// A change of source between the bars (DE-22), as precision_term is a change of
+// precision: a history stitched from two vendors joins where it changes, and a
+// level shift exactly there is evidence of another source's history (segment),
+// scale, or a bad print, against a real move. An era between two seams whose
+// moves undo each other is another source's at another level: more evidence.
+void Scorer::seam_terms(const Candidate& c, PriceFinding& out, std::vector<Term>& terms) const {
+  if (!c.seam) {
+    return;
+  }
+  out.seam_from = std::string{series_.source_of(f_.row[c.t - 1])};
+  out.seam_to = std::string{series_.source_of(c.row)};
+  const std::optional<std::size_t> other = era_close(c.t) ? era_close(c.t) : era_open(c.t);
+  Term seam = uniform_term("source_seam", out.seam_from + " to " + out.seam_to,
+                           -std::log(settings_.source_seam_bf));
+  seam.note = "the bars change source here";
+  at(seam, H::kHistorySegment) = 0.0;
+  at(seam, H::kScaleError) = 0.0;
+  // A bad print is a few bars: the seam is its evidence only when the source comes
+  // back within a block. A move that stays with the new source is no print.
+  const bool block = other && *other > c.t && *other - c.t <= c.max_block;
+  if (block) {
+    at(seam, H::kBadPrint) = 0.0;
+  }
+  terms.push_back(std::move(seam));
+  if (!other) {
+    return;
+  }
+  out.seam_era = true;
+  Term era =
+      uniform_term("source_era", date(*other).to_string(), -std::log(settings_.source_era_bf));
+  era.note = "the move at the other seam undoes this one";
+  era.after = *other > c.t;
+  at(era, H::kHistorySegment) = 0.0;
+  at(era, H::kScaleError) = 0.0;
+  terms.push_back(std::move(era));
+}
+
 // A history segment: a listing price, and a new volatility regime.
 void Scorer::segment_terms(const Candidate& c, std::vector<Term>& terms) const {
   if (has_ohlc_) {  // listing prices are a fact about securities
@@ -1180,6 +1282,7 @@ PriceFinding Scorer::score(std::size_t t) const {
   if (std::optional<Term> precision = precision_term(c)) {
     terms.push_back(std::move(*precision));
   }
+  seam_terms(c, out, terms);
   if (out.considered.at(idx(H::kHistorySegment))) {
     segment_terms(c, terms);
   }

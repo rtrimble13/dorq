@@ -1,0 +1,23 @@
+# dorq-synth's provenance universe (DE-22; `dorq-synth provenance`): bars with a
+# `source` and a `loaded_on` column, scored by tests/synth_provenance_gate.cmake on
+# seeds 1 and 2. Same format as gates.txt, plus `<fault kind> recall`: the share of
+# that kind's labels reported, at warn and above, under a code they expect.
+#
+# Stitched histories at another level, ×1.1 to 1.5 either way, where the source
+# changes. Without the columns dorq finds none of them (they are under every
+# outlier screen); with them, all but the smallest. A seam at about 1.1 on a
+# liquid name stays at info: its move is a two-sigma day's.
+DQ205 precision 0.95
+DQ205 recall 0.75
+source_seam recall 0.7
+# An era of another vendor's bars, closed by a seam that undoes the first.
+source_era recall 0.9
+# One night's late fill of zero-volume carries across six series: one DQ306.
+DQ306 precision 1.0
+DQ306 recall 1.0
+late_fill recall 1.0
+# A change of vendor at the same level, the first load (the backfill of 400
+# sessions), and a vendor reloading 20 old sessions as they were: none reported.
+hn_source_switch max 0
+hn_first_load max 0
+hn_vendor_batch max 0

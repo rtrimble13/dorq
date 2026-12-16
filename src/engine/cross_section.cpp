@@ -487,9 +487,106 @@ std::vector<Violation> CrossSection::revision_cohorts(std::vector<SeriesResult>&
   return out;
 }
 
+// DQ306 (DE-22): bars by the day they were loaded, each pattern (a code at warn and
+// above, or "carry") against its rate per bar on the input's other load days, as
+// DQ951 judges a statements day's findings. A first load holding all of history
+// carries most of the bars, so it is no cohort of its own patterns.
+std::vector<Violation> CrossSection::load_cohorts(std::vector<SeriesResult>& results) const {
+  std::map<Date, std::int64_t> rows;
+  std::map<std::pair<std::string, Date>, FindingCohort> found;
+  std::map<std::string, std::int64_t> found_total;
+  std::int64_t rows_total = 0;
+  for (std::size_t i = 0; i < tails_.size() && i < results.size(); ++i) {
+    const CrossSummary& t = tails_[i];
+    if (!t.load_cohort) {
+      continue;
+    }
+    for (const auto& [day, n] : t.known_rows) {
+      rows[day] += n;
+      rows_total += n;
+    }
+    for (const auto& [day, code, n] : t.found) {
+      FindingCohort& f = found[{code, day}];
+      f.code = code;
+      f.rows += n;
+      f.members.push_back(i);
+      found_total[code] += n;
+    }
+  }
+  const auto min_series = static_cast<std::size_t>(cohort_.min_series);
+  std::map<Date, std::vector<FindingCohort>> days;
+  for (auto& [key, f] : found) {
+    const Date day = key.second;
+    const std::int64_t others = rows_total - rows[day];
+    if (f.members.size() < min_series || others <= 0) {
+      continue;
+    }
+    const double rate =
+        (static_cast<double>(found_total[f.code] - f.rows) + 0.5) / static_cast<double>(others);
+    f.expected = rate * static_cast<double>(rows[day]);
+    f.p = stats::poisson_upper_tail(f.rows, f.expected);
+    if (f.p <= kRevisionMaxTail) {
+      days[day].push_back(std::move(f));
+    }
+  }
+  std::vector<Violation> out;
+  for (const auto& [day, findings] : days) {
+    Violation v;
+    v.check = &find_check("DQ306")->info();
+    v.date = day;
+    v.severity = Severity::kWarn;
+    v.classification = Classification::kDataError;
+    std::vector<std::size_t> members;
+    std::string codes;
+    std::string what;
+    double p = 1.0;
+    for (const FindingCohort& f : findings) {
+      members.insert(members.end(), f.members.begin(), f.members.end());
+      codes += (codes.empty() ? "" : ",") + f.code;
+      const std::string pattern = f.code == "carry"
+                                      ? "carry the close before with no volume, on series that "
+                                        "trade most sessions"
+                                      : "carry " + f.code;
+      what += (what.empty() ? "" : "; ") + std::to_string(f.members.size()) + " " + pattern + " (" +
+              std::to_string(f.rows) + " bars, against about " + significant(f.expected, 2) +
+              ", p = " + significant(f.p, 2) + ")";
+      p = std::min(p, f.p);
+    }
+    std::sort(members.begin(), members.end());
+    members.erase(std::unique(members.begin(), members.end()), members.end());
+    std::string ids;
+    for (const std::size_t i : members) {
+      ids += (ids.empty() ? "" : ",") + results[i].id;
+    }
+    v.p_error = 1.0 - p;
+    v.message = std::to_string(members.size()) + " series in bars loaded on " + day.to_string() +
+                ": " + what +
+                ": a load fault, not separate findings: " + member_names(results, members);
+    v.detail.push_back({"codes", codes});
+    v.detail.push_back({"members", ids});
+    out.push_back(std::move(v));
+    // Each member's reports on bars loaded that day, of the cohort's codes, name it.
+    for (const FindingCohort& f : findings) {
+      for (const std::size_t i : f.members) {
+        for (Violation& m : results[i].violations) {
+          if (m.known == day &&
+              (m.check->code == f.code || (f.code == "carry" && m.check->code == "DQ502"))) {
+            m.detail.push_back({"cohort_date", day.to_string()});
+            m.message += "; part of the DQ306 cohort loaded on " + day.to_string();
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
 std::vector<Violation> CrossSection::finalize(std::vector<SeriesResult>& results) {
   std::vector<Violation> cohort_violations = cohort_moves(results);
   std::vector<Violation> revisions = revision_cohorts(results);
+  std::vector<Violation> loads = load_cohorts(results);
+  revisions.insert(revisions.end(), std::make_move_iterator(loads.begin()),
+                   std::make_move_iterator(loads.end()));
   cohort_violations.insert(cohort_violations.end(), std::make_move_iterator(revisions.begin()),
                            std::make_move_iterator(revisions.end()));
   // A series that stops before the as-of date was expected on the session after

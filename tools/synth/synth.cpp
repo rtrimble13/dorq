@@ -1,6 +1,7 @@
 // dorq-synth: synthetic market data with labelled faults, and a scorer for dorq's
 // output against the labels. See tools/synth/README.md.
 //
+//   dorq-synth provenance [--seed N] --out DIR   bars with source and load-date columns (DE-22)
 //   dorq-synth generate [--seed N] --out DIR     writes DIR/bars.csv, points.csv, labels.csv,
 //                                                labels.jsonl, actions.csv, meta.csv, market.csv
 //   dorq-synth statements [--seed N] --out DIR   writes DIR/statements.csv, items.csv,
@@ -186,6 +187,17 @@ class Generator {
     std::ostream& labels;
   };
   void run_newest(const NewestOutputs& out);
+
+  // The provenance universe (DE-22): bars with a source and a load date. Histories
+  // stitched from two sources at different levels, an era of another source's
+  // bars, and a block filled late with carries; and their hard negatives.
+  // `plain` is the same bars without the two columns.
+  struct ProvenanceOutputs {
+    std::ostream& bars;
+    std::ostream& plain;
+    std::ostream& labels;
+  };
+  void run_provenance(const ProvenanceOutputs& out);
 
  private:
   // What one night's events in the newest-bar universe have used: a series per
@@ -1466,6 +1478,165 @@ void Generator::run_newest(const NewestOutputs& out) {
 }
 
 // ---------------------------------------------------------------------------
+// The provenance universe (DE-22)
+
+// The split ratios a seam's level change can pass for (DQ203's common ones).
+constexpr std::array<double, 4> kSplitLike = {1.25, 4.0 / 3.0, 1.5, 2.0};
+
+void Generator::run_provenance(const ProvenanceOutputs& out) {
+  constexpr int kSessions = 600;
+  constexpr std::size_t kFirstLoad = 399;  // bars to here arrive in one first load
+  const std::vector<Date> dates = sessions(Date::from_ymd(2020, 1, 2), kSessions);
+  const std::size_t n = dates.size();
+  std::vector<double> market(n);
+  double variance = 0.01 * 0.01;
+  for (std::size_t t = 0; t < n; ++t) {
+    market[t] = std::sqrt(variance) * rng_.t4();
+    variance = 0.01 * 0.01 * 0.04 + 0.08 * market[t] * market[t] + 0.88 * variance;
+  }
+  std::vector<SeriesPlan> universe;
+  for (int i = 0; i < 60; ++i) {
+    SeriesPlan plan;
+    const bool mid = i >= 40;
+    plan.id =
+        std::string{mid ? "PMD" : "PLQ"} + (i % 40 < 9 ? "0" : "") + std::to_string(i % 40 + 1);
+    plan.cls = mid ? Class::kMid : Class::kLiquid;
+    plan.price = mid ? rng_.log_uniform(5, 40) : rng_.log_uniform(20, 200);
+    plan.vol = mid ? rng_.uniform(0.025, 0.04) : rng_.uniform(0.012, 0.025);
+    plan.volume = mid ? rng_.log_uniform(3e4, 3e5) : rng_.log_uniform(5e5, 5e6);
+    plan.beta = rng_.uniform(0.6, 1.3);
+    universe.push_back(std::move(plan));
+  }
+  for (SeriesPlan& plan : universe) {
+    simulate(plan, dates, market, n);
+  }
+  // Every bar from vendor A, loaded the night after its session; the first
+  // kFirstLoad + 1 sessions in one first load.
+  std::vector<std::vector<std::string>> source(universe.size(),
+                                               std::vector<std::string>(n, "vendorA"));
+  std::vector<std::vector<Date>> loaded(universe.size(), std::vector<Date>(n));
+  for (std::size_t i = 0; i < universe.size(); ++i) {
+    for (std::size_t t = 0; t < n; ++t) {
+      loaded[i][t] = Date::from_days(dates[std::max(t, kFirstLoad)].days() + 1);
+    }
+  }
+  labels_.emplace_back("*", loaded[0][0], loaded[0][0], "hn_first_load", "", "DQ306");
+  const auto factor = [this] {
+    const double f = rng_.uniform(1.1, 1.5);
+    return rng_.uniform(0.0, 1.0) < 0.5 ? f : 1.0 / f;
+  };
+  const auto rescale = [&](std::size_t i, std::size_t from, std::size_t to, double f,
+                           const char* vendor) {
+    for (std::size_t t = from; t < to; ++t) {
+      Bar& bar = universe[i].bars[t];
+      bar.open = round_price(bar.open * f, universe[i].cls);
+      bar.high = round_price(bar.high * f, universe[i].cls);
+      bar.low = round_price(bar.low * f, universe[i].cls);
+      bar.close = round_price(bar.close * f, universe[i].cls);
+      source[i][t] = vendor;
+    }
+  };
+  // A free bar of series i in [lo, hi], 60 sessions clear of its earnings days.
+  // Series whose earnings leave no such bar are passed over, so `next` moves on
+  // to the first series that has one.
+  std::size_t next = 0;
+  const auto free_bar = [&](std::size_t& i, int lo, int hi, std::size_t span = 0) {
+    for (;; ++i) {
+      for (int attempt = 0; attempt < 200; ++attempt) {
+        const auto t = static_cast<std::size_t>(rng_.integer(lo, hi));
+        if (reserve(universe.at(i).id, t, t + span)) {
+          return t;
+        }
+      }
+    }
+  };
+  // A history stitched from two vendors: vendor B's bars before the seam, at
+  // another level (×1.1-1.5 either way: under every outlier screen). One within 3%
+  // of a split ratio is one vendor's history adjusted for a split the other's is
+  // not, and DQ203 says so as rightly.
+  const auto split_like = [](double f) {
+    return std::any_of(kSplitLike.begin(), kSplitLike.end(), [f](double ratio) {
+      return std::fabs(std::log(f * ratio)) <= 0.03 || std::fabs(std::log(f / ratio)) <= 0.03;
+    });
+  };
+  for (int k = 0; k < 10; ++k, ++next) {
+    const std::size_t seam = free_bar(next, 80, 520);
+    rescale(next, 0, seam, factor(), "vendorB");
+    const std::vector<Bar>& bars = universe[next].bars;
+    labels_.emplace_back(
+        universe[next].id, dates[seam], dates[seam], "source_seam",
+        split_like(bars[seam].close / bars[seam - 1].close) ? "DQ205|DQ203" : "DQ205", "");
+  }
+  // An era of vendor B's bars at another level inside vendor A's history.
+  for (int k = 0; k < 6; ++k, ++next) {
+    const auto length = static_cast<std::size_t>(rng_.integer(20, 120));
+    const std::size_t first = free_bar(next, 80, 420, length);
+    const std::size_t last = first + length;
+    rescale(next, first, last, factor(), "vendorB");
+    labels_.emplace_back(universe[next].id, dates[first], dates[first], "source_era", "DQ205", "");
+    labels_.emplace_back(universe[next].id, dates[last], dates[last], "source_era", "DQ205", "");
+  }
+  // A change of vendor with no change of level: no seam to report.
+  for (int k = 0; k < 8; ++k, ++next) {
+    const std::size_t at = free_bar(next, 80, 520);
+    rescale(next, at, n, 1.0, "vendorC");
+    labels_.emplace_back(universe[next].id, dates[at - 1], dates[at], "hn_source_switch", "",
+                         "DQ2");
+  }
+  // A block of sessions filled late, on one night, as copies of the last close with
+  // no volume: one load fault across the members.
+  {
+    const std::size_t block = 470;
+    const auto sessions_late = static_cast<std::size_t>(rng_.integer(3, 5));
+    const Date night = Date::from_days(dates[block + sessions_late + 2].days() + 1);
+    for (int k = 0; k < 6; ++k, ++next) {
+      SeriesPlan& plan = universe[next];
+      for (std::size_t t = block; t < block + sessions_late; ++t) {
+        const double prev = plan.bars[t - 1].close;
+        plan.bars[t].open = plan.bars[t].high = plan.bars[t].low = plan.bars[t].close = prev;
+        plan.bars[t].volume = 0.0;
+        loaded[next][t] = night;
+      }
+    }
+    labels_.emplace_back("*", night, night, "late_fill", "DQ306", "");
+  }
+  // Older bars of many series loaded again on one night, as they were: a vendor
+  // batch with no pattern.
+  {
+    const Date night = Date::from_days(dates[540].days() + 1);
+    for (std::size_t i = next; i < universe.size(); ++i) {
+      for (std::size_t t = 420; t < 440; ++t) {
+        loaded[i][t] = night;
+      }
+    }
+    labels_.emplace_back("*", night, night, "hn_vendor_batch", "", "DQ306");
+  }
+
+  out.bars << "series,date,open,high,low,close,volume,source,loaded_on\n";
+  out.plain << "series,date,open,high,low,close,volume\n";
+  for (std::size_t i = 0; i < universe.size(); ++i) {
+    const SeriesPlan& plan = universe[i];
+    for (std::size_t t = 0; t < n; ++t) {
+      const Bar& bar = plan.bars[t];
+      if (!bar.present) {
+        continue;
+      }
+      std::ostringstream row;
+      row << plan.id << ',' << bar.date.to_string() << ',' << price_text(bar.open, plan.cls) << ','
+          << price_text(bar.high, plan.cls) << ',' << price_text(bar.low, plan.cls) << ','
+          << price_text(bar.close, plan.cls) << ',' << dorq::format_number(bar.volume);
+      out.plain << row.str() << '\n';
+      out.bars << row.str() << ',' << source[i][t] << ',' << loaded[i][t].to_string() << '\n';
+    }
+  }
+  out.labels << "series,first,last,kind,expect,codes\n";
+  for (const Label& l : labels_) {
+    out.labels << l.series << ',' << l.first.to_string() << ',' << l.last.to_string() << ','
+               << l.kind << ',' << l.expect << ',' << l.codes << '\n';
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Scoring
 
 struct Result {
@@ -1871,6 +2042,7 @@ int usage() {
                "       dorq-synth statements [--seed N] --out DIR\n"
                "       dorq-synth verify-statements --dir DIR --config F\n"
                "       dorq-synth newest [--seed N] --out DIR\n"
+               "       dorq-synth provenance [--seed N] --out DIR\n"
                "       dorq-synth score --labels F --results F [--gates F] [--verbose]\n"
                "       dorq-synth bench --copies K [--seed N] --out FILE\n";
   return 2;
@@ -1922,6 +2094,19 @@ int main(int argc, char** argv) {
       std::ofstream labels(std::filesystem::path(*out) / "labels.csv", std::ios::binary);
       Generator(seed).run_newest({end, later, labels});
       return end && later && labels ? 0 : 2;
+    }
+    if (args[1] == "provenance") {
+      const auto out = value("--out");
+      if (!out) {
+        return usage();
+      }
+      const std::uint64_t seed = std::stoull(value("--seed").value_or("1"));
+      std::filesystem::create_directories(*out);
+      std::ofstream bars(std::filesystem::path(*out) / "bars.csv", std::ios::binary);
+      std::ofstream plain(std::filesystem::path(*out) / "plain.csv", std::ios::binary);
+      std::ofstream labels(std::filesystem::path(*out) / "labels.csv", std::ios::binary);
+      Generator(seed).run_provenance({bars, plain, labels});
+      return bars && plain && labels ? 0 : 2;
     }
     if (args[1] == "statements") {
       const auto out = value("--out");

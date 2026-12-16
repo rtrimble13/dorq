@@ -112,6 +112,9 @@ dividend_tolerance = 0.015  # DQ705: how far an ex-date close may sit from the c
 dividend_amount_tolerance = 0.25  # less the amount: this share of the close, or of the amount
 quote_steps = 1       # DQ403: an indicative quote moves about this many grid steps (sd)
 quote_strength = 50   # DQ403: the class quote rate's weight, in bars, against the series' own
+seam_tail_prob = 0.05 # where the bars change source (a source column), a move's screen
+source_seam_bf = 30   # a change of source: for a segment, scale or short bad print, against a real move
+source_era_bf = 10    # and where a later seam undoes the move: for a segment or scale
 
 [priors]              # each explanation's prior weight for a scored bar
 market_move = 0.9
@@ -314,6 +317,7 @@ covers:
   hash as it was. So did DR-0911's identity and filing priors and
   `[statements.calibration]`, DE-13's `[price] block_decay` and
   `provisional_severity`, and DE-14's `[price] quote_steps` and `quote_strength`
+  and DE-22's `seam_tail_prob`, `source_seam_bf` and `source_era_bf`,
   and `[priors] lost_volume`, `indicative_quote`, `copied_bar` and
   `dividend_slip`, and DE-11's `[statements]` `break_rate`,
   `break_rate_strength`, `unexplained_is_error` and the `chronic_*` keys, and
@@ -353,7 +357,8 @@ options`.
   has `close` as well as `adj_close`, the raw `close` wins. A lone `symbol` column
   names the series; beside a `security_id` column it becomes the label. A FRED
   download (`observation_date,DGS10`) works as it is: the one column left over is
-  the value.
+  the value. Bars may also carry a `source` and a load date (`loaded_on` or
+  `known_from`): doc/context.md, "Bars: source and load date".
 - **Grouping.** Up to 256 MiB of input in total is read whole before checking, so
   rows may come in any order. Larger input, and stdin, is checked as it is read.
   That keeps memory to roughly one series per thread, but it needs every row of a

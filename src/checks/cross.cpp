@@ -35,6 +35,20 @@ const CheckInfo& MarketDay::info() const noexcept {
   return kInfo;
 }
 
+const CheckInfo& LoadCohort::info() const noexcept {
+  static const CheckInfo kInfo{
+      .code = "DQ306",
+      .name = "load-cohort",
+      .summary =
+          "many series carrying one pattern in bars loaded the same day (with a load-date "
+          "column): a load fault",
+      .default_severity = Severity::kWarn,
+      .applies = Applies::kOhlcvOnly,
+      .cross_sectional = true,
+  };
+  return kInfo;
+}
+
 const CheckInfo& RevisionCohort::info() const noexcept {
   static const CheckInfo kInfo{
       .code = "DQ951",

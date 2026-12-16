@@ -15,7 +15,7 @@ namespace dorq {
 
 enum class KindOption : std::uint8_t { kAuto, kOhlcv, kPoint, kStatements };
 
-inline constexpr std::size_t kFieldCount = 21;  // the number of Field values
+inline constexpr std::size_t kFieldCount = 22;  // the number of Field values
 
 // --columns: explicit column names for fields, e.g. {Field::kDate, "trade_date"}.
 // A point series' value column is given as `value` and maps to Field::kClose.
@@ -23,7 +23,8 @@ using ColumnOverrides = std::vector<std::pair<Field, std::string>>;
 
 // The fields --columns and the config's [columns] take, for messages.
 inline constexpr std::string_view kFieldNames =
-    "fields: series, label, date, open, high, low, close, value, volume, vwap; for "
+    "fields: series, label, date, open, high, low, close, value, volume, vwap, source, "
+    "loaded_on, known_from; for "
     "statements, statement, period_type, fiscal_date, fiscal_year, fiscal_period, "
     "version_no, known_from, known_to, knowledge_source, filing_date, loaded_on and "
     "reported_currency";

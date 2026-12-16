@@ -206,6 +206,23 @@ class Builder {
 
   void segment(Violation& v) const {
     const std::size_t t = finding_.bar;
+    if (!finding_.seam_from.empty() && f_.elapsed[t] < settings_.segment_gap) {
+      // DE-22: a history stitched from two sources, joined at another level.
+      v.message =
+          "where the bars change source from " + finding_.seam_from + " to " + finding_.seam_to +
+          ", " + move() +
+          (finding_.seam_era ? "), undone where the source changes back" : std::string{")"}) +
+          ": " + finding_.seam_to + "'s history joins at another level";
+      SuggestedAction action;
+      action.kind = "check_source";
+      action.fields = {
+          {"at", date(t).to_string()}, {"from", finding_.seam_from}, {"to", finding_.seam_to}};
+      action.text = "compare " + finding_.seam_from + "'s and " + finding_.seam_to +
+                    "'s bars either side of " + date(t).to_string() +
+                    ", and re-fetch the wrong side from the other";
+      v.suggested_action = std::move(action);
+      return;
+    }
     v.message = "after " + std::to_string(f_.elapsed[t] - 1) + " sessions without a bar, " +
                 move() + "): another security's history may continue here";
     SuggestedAction action;

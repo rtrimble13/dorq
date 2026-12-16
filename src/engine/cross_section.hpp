@@ -72,6 +72,11 @@ struct CrossSummary {
   std::vector<Date> revised;
   std::vector<std::pair<Date, std::int64_t>> known_rows;
   std::vector<std::tuple<Date, std::string, std::int64_t>> found;
+  // DQ306 (bars with a load date, DE-22): its bars loaded each day in known_rows,
+  // and in found, by load day, its reports at warn and above by code, and its
+  // carries ("carry": a bar with no volume at the close before, on a series that
+  // trades most sessions).
+  bool load_cohort = false;
 };
 
 // DQ303 cohort-gap and DQ304 stale-feed. Fed every series' summary in input
@@ -108,6 +113,8 @@ class CrossSection {
   [[nodiscard]] std::vector<Violation> cohort_moves(std::vector<SeriesResult>& results);
   // DQ951 (doc/checks/DQ951.md).
   [[nodiscard]] std::vector<Violation> revision_cohorts(std::vector<SeriesResult>& results) const;
+  // DQ306 (doc/checks/DQ306.md).
+  [[nodiscard]] std::vector<Violation> load_cohorts(std::vector<SeriesResult>& results) const;
   void sibling_evidence(std::size_t i, const std::vector<std::size_t>& members,
                         std::vector<SeriesResult>& results) const;
   [[nodiscard]] Violation cohort_violation(Date date, const std::string& ratio,

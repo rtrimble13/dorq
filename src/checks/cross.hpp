@@ -35,6 +35,15 @@ class RevisionCohort final : public Check {
   void run(const SeriesContext& /*context*/, std::vector<Violation>& /*out*/) const override {}
 };
 
+// DQ306: many series carrying one pattern in bars loaded the same day, beyond the
+// base rate: a load fault (DE-22; engine/cross_section.cpp; doc/checks/DQ306.md).
+// Needs a load-date column on the bars.
+class LoadCohort final : public Check {
+ public:
+  [[nodiscard]] const CheckInfo& info() const noexcept override;
+  void run(const SeriesContext& /*context*/, std::vector<Violation>& /*out*/) const override {}
+};
+
 // The DQ602 reports for a market reference: each day its move is at least
 // `threshold` standard deviations of its own recent moves.
 [[nodiscard]] std::vector<Violation> market_days(const MarketSeries& market,

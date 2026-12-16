@@ -202,6 +202,43 @@ provisional_severity = "warn"` (0.14's behaviour) it is 0.86-0.91 for DQ201 and
 reported as bad prints, with a repair that deletes correct bars. Ten sessions on,
 every event of every kind is found.
 
+## Sources and load dates
+
+`dorq-synth provenance` writes bars with a `source` and a `loaded_on` column, and
+the same bars without them (plan item DE-22). It draws from its own random stream.
+
+```bash
+dorq-synth provenance --seed 1 --out /tmp/pv   # bars.csv, plain.csv, labels.csv
+dorq /tmp/pv/bars.csv --config tools/synth/dorq.toml --exit-zero --format csv \
+     --show-info > /tmp/pv/results.csv
+dorq-synth score --labels /tmp/pv/labels.csv --results /tmp/pv/results.csv \
+                 --gates tools/synth/gates-provenance.txt --verbose
+```
+
+- `bars.csv`: 600 sessions from 2020 of 40 liquid names (`PLQ`) and 20 mid names
+  (`PMD`), with earnings. Every bar is `vendorA`'s, loaded the night after its
+  session; the first 400 sessions in one first load.
+- `plain.csv`: the same bars without the two columns.
+- `labels.csv`: one label per fault, and the hard negatives.
+
+| Kind | Expect | What was done |
+|---|---|---|
+| `source_seam` | DQ205 (or DQ203 within 3% of a split ratio) | the bars before a seam are `vendorB`'s, at ×1.1-1.5 either way |
+| `source_era` | DQ205, at each end | 20-120 sessions of `vendorB`'s bars at another level inside `vendorA`'s |
+| `late_fill` | DQ306 | on six series, 3-5 sessions filled late, on one night, as copies of the close before with no volume |
+| `hn_source_switch` | - | a change to `vendorC` at the same level (DQ2) |
+| `hn_first_load` | - | the first load, which holds every seam and era (DQ306) |
+| `hn_vendor_batch` | - | 20 old sessions of the other series loaded again on one night, as they were (DQ306) |
+
+[gates-provenance.txt](gates-provenance.txt) holds DQ205 at precision 0.95 and
+recall 0.75, the eras at 0.9 and DQ306 at 1.0, with no report on a hard negative.
+`ctest -R synth.provenance` runs it on seeds 1 and 2, generating each twice to
+hold the files byte for byte, and checks that without the columns no report names
+a source or a load. On seeds 1-5, with the columns, DQ205 has precision 1.00 and
+recall 0.82-1.00 (the seams it misses are under ×1.15, or on a volatile day), and
+DQ306 finds the late fill and nothing else. Without them DQ205 reports nothing:
+1-3 of the 22 seams and era ends are found, all as DQ203 splits.
+
 ## Statements
 
 `dorq-synth statements` writes a universe of financial statements, for the DQ9xx

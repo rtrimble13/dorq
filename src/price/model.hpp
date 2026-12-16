@@ -104,6 +104,13 @@ struct PriceFinding {
   // Dividends on file between this bar and the last, when explained_dividend was
   // considered.
   std::optional<DividendOnFile> dividend_on_file;
+  // The bars change source between this bar and the last (DE-22): the source
+  // before and after. Empty when they do not, or the input has no source column.
+  std::string seam_from;
+  std::string seam_to;
+  // At a seam: the bars return to seam_from at a later seam whose move undoes this
+  // one, so the stretch between is another source's at another level.
+  bool seam_era = false;
   // A DQ7xx finding about a split on file accounts for this move (a misdated or
   // doubled split, the wrong ratio): the DQ2xx checks leave it to that one.
   bool claimed = false;
