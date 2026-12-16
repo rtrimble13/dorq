@@ -362,7 +362,7 @@ TEST_CASE("DE-22: a history stitched from two sources at another level") {
     scale_bar(rows[i], 1.15);  // vendor B's history, 15% above vendor A's
   }
   const auto source = [&](std::size_t i) { return std::string{i < seam ? "vendorB" : "vendorA"}; };
-  const std::string at = "\"date\":\"" + rows[seam].date.to_string() + "\"";
+  const std::string at = R"("date":")" + rows[seam].date.to_string() + "\"";
   SUBCASE("without the column the step is a move") {
     const Result result = check_prices(to_csv("A", rows));
     CAPTURE(result.out);
@@ -377,7 +377,7 @@ TEST_CASE("DE-22: a history stitched from two sources at another level") {
     CHECK(contains(result.out, R"("kind":"check_source")"));
   }
   SUBCASE("a change of source at the same level is not reported") {
-    std::vector<Row> level = walk(400, 50.0, 0.015, 1e6, 21);
+    const std::vector<Row> level = walk(400, 50.0, 0.015, 1e6, 21);
     const Result result = check_prices(to_provenance_csv("A", level, source));
     CAPTURE(result.out);
     CHECK(count_matching(result.out, R"("code":"DQ2)") == 0);
