@@ -160,7 +160,12 @@ cash_flow = "core.cash_flow_statement"
 version = "2026-10"   # names the fit; shown by `dorq config show`
 p_error_map = [[0.02, 0.01], [0.5, 0.3], [0.97, 0.99]]  # raw -> calibrated p_error
 unverified = "exclude"   # what dorq calibrate makes of an unverified label: or "include", "weight:x"
-min_code_observations = 50  # the points a statement code needs for a map of its own
+min_code_observations = 50  # the points a code needs for a map of its own
+
+[calibration.ceiling]  # DE-17: a judging bars check's p_error at most this until it has a map
+DQ107 = 0.85          # dorq's own; DQ701, DQ702, DQ703 and DQ704 the same
+[calibration.codes]   # DE-17: a bars code's own map, written by dorq calibrate
+DQ501 = []
 
 [statements]          # the statement checks' settings: see doc/statements.md
 identity_share = 0.005
@@ -227,6 +232,14 @@ DQ916, DQ919, DQ921, DQ922, DQ931, DQ932 and DQ942. A key named for a code (`dq9
 DQ902, DQ904 and DQ941 may have one too: theirs maps the raw score they report
 (`detail.score`) to p_error, in place of the rule's fixed one
 ([calibration.md](calibration.md#verified-labels-a-codes-own-map-and-scored-rules)).
+`[calibration.codes]` holds a bars or point-series code's own map, of the same
+form; `[calibration.ceiling]` the most its p_error may be until it has one, in
+[0, 1]. Each key sets its own code and leaves the others as they are. Either
+takes the codes of the checks that judge, DQ106 to DQ899 less the rule checks
+(DQ101 to DQ105, DQ108, DQ109); a statement code is an error there (it takes
+`[statements.calibration]`). The default ceilings are 0.85 for DQ107 and DQ701 to
+DQ704. A code's map replaces its ceiling; severity only ever falls
+([calibration.md](calibration.md#a-bars-codes-own-map-and-its-ceiling-de-17)).
 `unverified` and `min_code_observations` are read only by `dorq calibrate`.
 
 ## Include

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -17,6 +18,8 @@
 
 #include "dorq/build_info.hpp"
 #include "dorq/number.hpp"
+#include "dorq/violation.hpp"
+#include "engine/engine.hpp"
 #include "stats/special.hpp"
 
 namespace dorq {
@@ -541,6 +544,212 @@ std::string blocks_text(const BlockFit& b) {
   return out;
 }
 
+// DE-17: a bars report as the code fit sees it.
+struct CodeReport {
+  std::string series;
+  std::string label;
+  std::string code;
+  Date first;
+  Date last;
+  double p = 0.0;
+};
+
+// Keeps the bars reports of series that have labels (every series', with
+// --clean-unlabelled), as the checks make them.
+class CodeCollect final : public ResultSink {
+ public:
+  CodeCollect(std::vector<CodeReport>& out,
+              const std::unordered_map<std::string, std::vector<const Label*>>& labelled,
+              bool every_series)
+      : out_(out), labelled_(labelled), every_series_(every_series) {}
+
+  void series_done(SeriesResult&& result) override {
+    const SeriesResult done = std::move(result);
+    if (done.kind == SeriesKind::kStatements || done.from_context || done.cross_sectional) {
+      return;
+    }
+    if (!every_series_ && !labelled_.contains(done.id) && !labelled_.contains(done.label)) {
+      return;
+    }
+    for (const Violation& v : done.violations) {
+      if (v.check == nullptr || v.rule || !v.date || !CodeCalibration::applies(v.check->code)) {
+        continue;
+      }
+      out_.push_back({done.id, done.label, std::string{v.check->code}, *v.date,
+                      v.end_date.value_or(*v.date), v.p_error});
+    }
+  }
+
+ private:
+  std::vector<CodeReport>& out_;
+  const std::unordered_map<std::string, std::vector<const Label*>>& labelled_;
+  bool every_series_;
+};
+
+// Whether a fault label names the code: its `expect` is empty, or lists it.
+bool expects(const Label& label, std::string_view code) {
+  if (label.expect.empty()) {
+    return true;
+  }
+  std::stringstream codes(label.expect);
+  for (std::string c; std::getline(codes, c, '|');) {
+    if (c == code) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// What the labels say of a report: an error (a fault label within kSlackDays that
+// expects the code), not one (a market fact on its span whose `codes` it falls
+// under), or nothing. The fault wins; the weight is the largest among the labels
+// of the deciding class. A report on another fault (one whose `expect` names other
+// codes) is neither, and is not taken for clean with --clean-unlabelled: it is no
+// false positive of its code.
+struct CodeJudgement {
+  bool labelled = false;
+  bool error = false;
+  bool other_fault = false;
+  double weight = 1.0;
+};
+
+CodeJudgement judge_code(const CodeReport& r, const std::vector<const Label*>& labels) {
+  CodeJudgement fault;
+  CodeJudgement fact;
+  for (const Label* l : labels) {
+    if (l->about_statements()) {
+      continue;
+    }
+    if (l->label_class == LabelClass::kMarketFact) {
+      if (r.last < l->first || r.first > l->last || !r.code.starts_with(l->codes)) {
+        continue;
+      }
+      fact.weight = fact.labelled ? std::max(fact.weight, l->weight) : l->weight;
+      fact.labelled = true;
+      continue;
+    }
+    if (r.last.days() < l->first.days() - kSlackDays ||
+        r.first.days() > l->last.days() + kSlackDays) {
+      continue;
+    }
+    if (!expects(*l, r.code)) {
+      fault.other_fault = true;
+      continue;
+    }
+    fault.weight = fault.labelled ? std::max(fault.weight, l->weight) : l->weight;
+    fault.labelled = true;
+    fault.error = true;
+  }
+  if (fault.labelled) {
+    return fault;
+  }
+  if (fault.other_fault) {
+    return {.labelled = false, .error = false, .other_fault = true, .weight = 1.0};
+  }
+  return fact;
+}
+
+// The settings the fitted calibration would run the checks with, every report kept:
+// the fitted priors and hyperparameters and the new price map; no code's own map
+// nor ceiling, which is what is being fitted. DQ502 (info by construction, and most
+// of a large input's reports) is left out.
+Config code_fit_config(const Config& config, const CalibrationReport& report) {
+  Config run = config;
+  run.severity.info = 0.0;
+  run.min_severity = Severity::kInfo;
+  run.price.priors = report.after.priors;
+  run.price.jump_prob = report.after.jump_prob;
+  run.price.jump_scale = report.after.jump_scale;
+  run.price.ratio_tolerance = report.after.ratio_tolerance;
+  run.price.block_decay = report.after.block_decay;
+  run.price.revert_max_bars = report.after.revert_max_bars;
+  run.price.p_error_map = report.p_error_map;
+  run.code_calibration = {};
+  run.ignore.emplace_back("DQ502");
+  return run;
+}
+
+std::vector<CodeMapFit> fit_code_maps(const std::vector<Series>& series,
+                                      const std::vector<Label>& labels, const Config& run,
+                                      const Calendar& calendar, const Context& context,
+                                      const CalibrateOptions& options,
+                                      std::size_t min_observations) {
+  std::unordered_map<std::string, std::vector<const Label*>> by_series;
+  for (const Label& l : labels) {
+    if (l.series != "*") {
+      by_series[l.series].push_back(&l);
+    }
+  }
+  std::vector<CodeReport> reports;
+  CodeCollect sink(reports, by_series, options.clean_unlabelled);
+  {
+    Engine engine(run,
+                  {.threads = options.threads,
+                   .min_severity = Severity::kInfo,
+                   .since = std::nullopt,
+                   .as_of = std::nullopt,
+                   .calendar = &calendar,
+                   .context = &context},
+                  sink);
+    for (const Series& s : series) {
+      if (s.kind != SeriesKind::kStatements) {
+        engine.submit(Series{s});
+      }
+    }
+    engine.finish();
+  }
+  struct CodePoints {
+    std::vector<WeightedPoint> train;
+    std::vector<WeightedPoint> test;
+    std::size_t errors = 0;
+    std::size_t train_errors = 0;
+  };
+  std::map<std::string, CodePoints> by_code;
+  for (const CodeReport& r : reports) {
+    std::vector<const Label*> own;
+    for (const std::string* key : {&r.series, &r.label}) {
+      if (const auto it = by_series.find(*key); !key->empty() && it != by_series.end()) {
+        own.insert(own.end(), it->second.begin(), it->second.end());
+      }
+    }
+    CodeJudgement j = judge_code(r, own);
+    if (!j.labelled) {
+      if (!options.clean_unlabelled || j.other_fault) {
+        continue;
+      }
+      j = {.labelled = true, .error = false, .other_fault = false, .weight = 1.0};
+    }
+    const bool test = options.holdout > 0.0 &&
+                      static_cast<double>(fnv(r.series) % 1000) < options.holdout * 1000.0;
+    CodePoints& points = by_code[r.code];
+    const WeightedPoint point{r.p, j.error ? 1.0 : 0.0, j.weight};
+    (test ? points.test : points.train).push_back(point);
+    points.errors += j.error ? 1 : 0;
+    points.train_errors += (j.error && !test) ? 1 : 0;
+  }
+  std::vector<CodeMapFit> out;
+  for (auto& [code, points] : by_code) {
+    CodeMapFit fit;
+    fit.code = code;
+    fit.points = points.train.size() + points.test.size();
+    fit.errors = points.errors;
+    fit.test_points = points.test.size();
+    const std::size_t train_clean = points.train.size() - points.train_errors;
+    if (options.isotonic && points.train.size() >= min_observations && points.train_errors >= 2 &&
+        train_clean >= 2) {
+      fit.map = isotonic_map(points.train);
+    }
+    std::vector<WeightedPoint> check = points.test.empty() ? points.train : points.test;
+    fit.ece_raw = expected_calibration_error(check);
+    for (WeightedPoint& point : check) {
+      point.x = calibrated(fit.map, point.x);
+    }
+    fit.ece_mapped = expected_calibration_error(check);
+    out.push_back(std::move(fit));
+  }
+  return out;
+}
+
 }  // namespace
 
 std::vector<std::pair<double, double>> isotonic_map(std::vector<WeightedPoint> points,
@@ -750,6 +959,11 @@ CalibrationReport calibrate(const std::vector<Series>& series, const std::vector
   }
   report.ece_before = expected_calibration_error(check_before);
   report.ece_after = expected_calibration_error(check_raw);
+  // DE-17: each bars code's own map, on its reports as the fitted settings make
+  // them.
+  report.min_code_observations = config.calibration.min_code_observations;
+  report.code_maps = fit_code_maps(series, kept.labels, code_fit_config(config, report), calendar,
+                                   context, options, config.calibration.min_code_observations);
   return report;
 }
 
@@ -798,6 +1012,33 @@ std::string priors_toml(const CalibrationReport& r) {
            fixed(r.p_error_map[i].second, 6) + "]";
   }
   out += r.p_error_map.empty() ? "]\n" : ",\n]\n";
+  // DE-17: the bars codes' own maps. A code with too few judged reports keeps its
+  // ceiling ([calibration.ceiling]) and is listed in a comment.
+  if (!r.code_maps.empty()) {
+    out += "\n# Each bars code's own map (DE-17), on the reports a label judges; expected\n";
+    out += "# calibration error " +
+           std::string{r.test_observations > 0 ? "held out" : "on training"} +
+           ", as reported -> through the map.\n# A code needs " +
+           std::to_string(r.min_code_observations) +
+           " training points and two of each outcome; one without keeps its ceiling.\n";
+    out += "[calibration.codes]\n";
+    for (const CodeMapFit& fit : r.code_maps) {
+      out += "# " + fit.code + ": " + std::to_string(fit.points) + " judged (" +
+             std::to_string(fit.errors) + " errors), " + std::to_string(fit.test_points) +
+             " held out";
+      if (fit.map.empty()) {
+        out += "; too few for a map of its own\n";
+        continue;
+      }
+      out += "; ECE " + fixed(fit.ece_raw, 4) + " -> " + fixed(fit.ece_mapped, 4) + "\n";
+      out += fit.code + " = [";
+      for (std::size_t i = 0; i < fit.map.size(); ++i) {
+        out += (i == 0 ? "\n  [" : ",\n  [") + fixed(fit.map[i].first, 6) + ", " +
+               fixed(fit.map[i].second, 6) + "]";
+      }
+      out += ",\n]\n";
+    }
+  }
   return out;
 }
 
@@ -824,6 +1065,14 @@ std::string calibration_summary(const CalibrationReport& r) {
          weight(r.after.block_decay) + ", revert_max_bars " +
          std::to_string(r.before.revert_max_bars) + " -> " +
          std::to_string(r.after.revert_max_bars) + "\n";
+  for (const CodeMapFit& fit : r.code_maps) {
+    out += fit.code + ": " + std::to_string(fit.points) + " judged (" + std::to_string(fit.errors) +
+           " errors)" +
+           (fit.map.empty() ? std::string{", too few for a map"}
+                            : ", map fitted, ECE " + fixed(fit.ece_raw, 4) + " -> " +
+                                  fixed(fit.ece_mapped, 4)) +
+           "\n";
+  }
   return out;
 }
 

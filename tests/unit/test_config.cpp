@@ -220,3 +220,53 @@ TEST_CASE("a calendar file named in a config file is relative to it") {
   dorq::test::write_file(dir.path() / "dorq.toml", "[calendar]\nfile = \"cal.csv\"\n");
   CHECK(dorq::load_config(dir.path() / "dorq.toml").calendar_file == dir.path() / "cal.csv");
 }
+
+TEST_CASE("DE-17: [calibration.codes] and [calibration.ceiling]") {
+  const Config defaults;
+  CHECK(defaults.code_calibration.ceiling.at("DQ701") == 0.85);
+  CHECK(defaults.code_calibration.apply("DQ701", 1.0) == 0.85);
+  CHECK(defaults.code_calibration.apply("DQ701", 0.4) == 0.4);
+  CHECK(defaults.code_calibration.apply("DQ201", 0.97) == 0.97);
+  CHECK_FALSE(dorq::CodeCalibration::applies("DQ101"));
+  CHECK_FALSE(dorq::CodeCalibration::applies("DQ912"));
+  CHECK(dorq::CodeCalibration::applies("DQ501"));
+
+  const Config config = parse_config(R"(
+[calibration.ceiling]
+dq501 = 0.55
+DQ107 = 1
+[calibration.codes]
+DQ701 = [[0.5, 0.1], [1.0, 0.3]]
+)",
+                                     "t.toml", false);
+  const dorq::CodeCalibration& c = config.code_calibration;
+  CHECK(c.ceiling.at("DQ501") == 0.55);
+  CHECK(c.ceiling.at("DQ107") == 1.0);
+  CHECK(c.ceiling.at("DQ702") == 0.85);  // the others keep their defaults
+  CHECK(c.mapped("DQ701"));
+  // A map replaces the code's ceiling.
+  CHECK(c.apply("DQ701", 1.0) == doctest::Approx(0.3));
+  CHECK(c.apply("DQ501", 0.9) == 0.55);
+  // Rendered, and read back the same; the defaults change no hash.
+  const Config again = parse_config(dorq::to_toml(config), "again.toml", false);
+  CHECK(again.code_calibration == config.code_calibration);
+  CHECK(dorq::config_hash(config) != dorq::config_hash(Config{}));
+  CHECK(dorq::config_hash(parse_config("[calibration.ceiling]\nDQ701 = 0.85\n", "t.toml", false)) ==
+        dorq::config_hash(Config{}));
+
+  const auto message = [](const std::string& text) -> std::string {
+    try {
+      static_cast<void>(parse_config(text, "t.toml", false));
+    } catch (const ConfigError& error) {
+      return error.what();
+    }
+    return "";
+  };
+  CHECK(message("[calibration.ceiling]\nDQ911 = 0.5\n").find("statements.calibration") !=
+        std::string::npos);
+  CHECK(message("[calibration.ceiling]\nDQ101 = 0.5\n").find("rule check") != std::string::npos);
+  CHECK(message("[calibration.ceiling]\nDQ501 = 1.5\n").find("calibration.ceiling.DQ501") !=
+        std::string::npos);
+  CHECK(message("[calibration.codes]\nDQ501 = 0.5\n").find("calibration.codes.DQ501") !=
+        std::string::npos);
+}

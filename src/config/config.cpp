@@ -590,6 +590,30 @@ void read_calibration(const toml::table& table, const std::string& where, Config
     } else if (sub_node.str() == "min_code_observations") {
       config.calibration.min_code_observations =
           static_cast<std::size_t>(read_int(value, where, path, 2, 1000000000));
+    } else if (sub_node.str() == "codes" || sub_node.str() == "ceiling") {
+      // DE-17: a bars code's own map, or its ceiling without one, by code (DQ501 or
+      // dq501). Each key replaces only its own code's, so an included file's other
+      // codes stay.
+      const bool maps = sub_node.str() == "codes";
+      for (const auto& [code_node, code_value] : read_table(value, where, path)) {
+        std::string code{code_node.str()};
+        std::transform(code.begin(), code.end(), code.begin(),
+                       [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c; });
+        const std::string code_path = key_path(path, code_node.str());
+        if (!CodeCalibration::applies(code)) {
+          fail(where, code_value,
+               "\"" + code_path +
+                   "\": a code of a bars or point-series check that judges, DQ106 to DQ899 "
+                   "(not a rule check, DQ101 to DQ105, DQ108 or DQ109; statement codes take "
+                   "[statements.calibration])");
+        }
+        if (maps) {
+          config.code_calibration.codes[code] = read_p_error_map(code_value, where, code_path);
+        } else {
+          config.code_calibration.ceiling[code] =
+              read_double(code_value, where, code_path, 0.0, 1.0);
+        }
+      }
     } else {
       fail(where, value, "unknown key \"" + path + "\"");
     }
@@ -1349,6 +1373,28 @@ void append_statements(std::string& out, const StatementSettings& settings, bool
   }
 }
 
+// DE-17's codes, left out of config_hash where they hold their defaults, as the
+// other sections added since v0.10.0 are.
+void append_code_calibration(std::string& out, const CodeCalibration& codes, bool all_sections) {
+  if (all_sections || codes.ceiling != CodeCalibration::defaults().ceiling) {
+    out += "\n[calibration.ceiling]\n";
+    for (const auto& [code, ceiling] : codes.ceiling) {
+      out += code + " = " + format_number(ceiling) + "\n";
+    }
+  }
+  if (!codes.codes.empty()) {
+    out += "\n[calibration.codes]\n";
+    for (const auto& [code, map] : codes.codes) {
+      out += code + " = [";
+      for (std::size_t i = 0; i < map.size(); ++i) {
+        out += (i == 0 ? "[" : ", [") + format_number(map[i].first) + ", " +
+               format_number(map[i].second) + "]";
+      }
+      out += "]\n";
+    }
+  }
+}
+
 // The settings as TOML. With `all_sections` false, the sections added since
 // v0.10.0 ([statements], [fafnir.tables]) are left out where they hold their
 // defaults: what config_hash covers.
@@ -1744,6 +1790,42 @@ bool StatementCalibration::mapped(std::string_view code) noexcept {
   return std::find(kMapped.begin(), kMapped.end(), code) != kMapped.end();
 }
 
+CodeCalibration CodeCalibration::defaults() {
+  // DE-17 (#66): the structural verdicts reached p_error 1.0 on bars an outside
+  // source confirmed (fafnir's Phase 1 audit). 0.85 is warn under the default
+  // thresholds; a map fitted on labels replaces the ceiling.
+  CodeCalibration out;
+  for (const std::string_view code : {"DQ107", "DQ701", "DQ702", "DQ703", "DQ704"}) {
+    out.ceiling.emplace(std::string{code}, 0.85);
+  }
+  return out;
+}
+
+bool CodeCalibration::applies(std::string_view code) noexcept {
+  // The rule checks are certain by construction: the row breaks the rule (a high
+  // below the low, a date with no session, a value out of bounds, a bad context row).
+  static constexpr std::array<std::string_view, 7> kRules = {"DQ101", "DQ102", "DQ103", "DQ104",
+                                                             "DQ105", "DQ108", "DQ109"};
+  return code.size() == 5 && code.starts_with("DQ") && code[2] >= '1' && code[2] <= '8' &&
+         code[3] >= '0' && code[3] <= '9' && code[4] >= '0' && code[4] <= '9' &&
+         std::find(kRules.begin(), kRules.end(), code) == kRules.end();
+}
+
+bool CodeCalibration::mapped(std::string_view code) const noexcept {
+  const auto it = codes.find(code);
+  return it != codes.end() && !it->second.empty();
+}
+
+double CodeCalibration::apply(std::string_view code, double p) const noexcept {
+  if (const auto it = codes.find(code); it != codes.end() && !it->second.empty()) {
+    return StatementCalibration::through(it->second, p);
+  }
+  if (const auto it = ceiling.find(code); it != ceiling.end()) {
+    return std::min(p, it->second);
+  }
+  return p;
+}
+
 std::string unverified_text(const CalibrationSettings& settings) {
   switch (settings.unverified) {
     case CalibrationSettings::Unverified::kInclude:
@@ -2100,6 +2182,7 @@ std::string render(const Config& config, bool all_sections) {
     }
   }
 
+  append_code_calibration(out, config.code_calibration, all_sections);
   if (all_sections || config.statements != StatementSettings{}) {
     append_statements(out, config.statements, all_sections);
   }

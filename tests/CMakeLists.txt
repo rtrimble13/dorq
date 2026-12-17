@@ -122,9 +122,10 @@ dorq_eval_test(
 )
 
 # The bars output on a dorq-synth universe, held to fixed hashes: work on another
-# series kind (M9's statements) must not change a bars run. The hashes are this
-# platform's; ADR 0001 promises byte-identical output per platform, and macOS's
-# libm rounds differently, so the test runs on Linux, where fafnir does.
+# series kind (M9's statements) must not change a bars run. ADR 0001 promises
+# byte-identical output per binary, and C libraries differ in a number's last
+# digits, so the hash is of numbers rounded to 10 significant digits. The test runs
+# on Linux, where fafnir does.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(
     NAME synth.bars-golden

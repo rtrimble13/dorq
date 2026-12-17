@@ -429,6 +429,50 @@ TEST_CASE("dorq calibrate: fits the labels, writes priors.toml that dorq check r
   CHECK(contains(priors, "revert_max_bars = "));
   CHECK(contains(priors, "# bad-print blocks: "));
   CHECK(contains(fit.out, "bad-print blocks: "));
+  // DE-17: each bars code's own map, or a comment that it has too few points.
+  CHECK(contains(priors, "[calibration.codes]"));
+  CHECK(contains(priors, "# DQ201: "));
+
+  // With a lower floor, a code with enough labelled reports of each outcome gets a
+  // map of its own, which dorq check reads back. The bad prints are reported as
+  // DQ204 (the close off a bar whose open held), which their labels' `expect` does
+  // not name: no false positive of DQ204's, and so not judged. Labels that expect
+  // any code, five of them faults and three said to be real, give DQ204 a map.
+  std::string mixed;
+  {
+    std::istringstream lines(u.labels);
+    int bad = 0;
+    for (std::string line; std::getline(lines, line);) {
+      if (contains(line, R"("kind":"bad_print")")) {
+        line = std::string{line}.replace(line.find(R"("expect":"DQ201",)"),
+                                         std::string_view{R"("expect":"DQ201",)"}.size(), "");
+        if (++bad > 5) {
+          line.replace(line.find("data_error"), std::string_view{"data_error"}.size(),
+                       "market_fact");
+        }
+      }
+      mixed += line + "\n";
+    }
+  }
+  const std::string mixed_labels = path("mixed.jsonl");
+  write_file(mixed_labels, mixed);
+  const std::string low_floor = path("low-floor.toml");
+  const std::string low_priors = path("low-priors.toml");
+  write_file(low_floor, "[calibration]\nmin_code_observations = 4\n");
+  const Result per_code =
+      run_in(dir.path(), {"calibrate", bars.c_str(), "--labels", mixed_labels.c_str(), "--out",
+                          low_priors.c_str(), "--config", low_floor.c_str(), "--threads", "2",
+                          "--clean-unlabelled", "--holdout", "0"});
+  INFO(per_code.err);
+  REQUIRE(per_code.status == 0);
+  const std::string mapped = read_text(low_priors);
+  INFO(mapped);
+  CHECK(contains(mapped, "# DQ204: "));
+  CHECK(contains(mapped, "DQ204 = ["));
+  CHECK(contains(per_code.out, "map fitted"));
+  // On the labels that expect DQ201, DQ204's reports are not judged.
+  CHECK_FALSE(contains(priors, "# DQ204: "));
+  CHECK_NOTHROW(static_cast<void>(dorq::load_config(low_priors)));
 
   // The same fit with one thread writes the same file.
   const Result again = run_in(dir.path(), {"calibrate", bars.c_str(), "--labels", labels.c_str(),

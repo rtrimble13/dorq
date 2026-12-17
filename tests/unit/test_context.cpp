@@ -539,6 +539,92 @@ TEST_CASE("DQ701-DQ704: a split on file the bars contradict") {
   }
 }
 
+TEST_CASE("DE-17: a structural verdict holds below certainty until its code has a map") {
+  std::vector<Bar> bars = stock(400, 80.0, 0.015, 4);
+  split(bars, 200, 0.5);
+  const std::string actions = std::string{kActionsHeader} + "A," + day(203) + ",split,2,1,\n";
+  const auto run_with = [&](const std::string& config) {
+    return check(bars_csv("A", bars), {{"a.csv", actions}, {"dorq.toml", config}},
+                 {"--select", "DQ701", "--format", "jsonl", "--show-info", "--actions", "a.csv"});
+  };
+  // dorq's own ceiling: at most 0.85, still at warn.
+  const Result held = run_with("");
+  CAPTURE(held.out);
+  CHECK(count_matching(held.out, R"("code":"DQ701","check":"split-misdated","severity":"warn")") ==
+        1);
+  CHECK(contains(held.out, R"("p_error":0.85)"));
+  CHECK(contains(held.out, "until DQ701 has a calibration map"));
+  // A lower ceiling (fafnir's, from its audit): at info.
+  const Result capped = run_with("[calibration.ceiling]\nDQ701 = 0.55\n");
+  CAPTURE(capped.out);
+  CHECK(count_matching(capped.out,
+                       R"("code":"DQ701","check":"split-misdated","severity":"info")") == 1);
+  // A map of its own replaces the ceiling; severity only ever falls.
+  const Result mapped = run_with("[calibration.codes]\nDQ701 = [[0.0, 0.0], [1.0, 0.95]]\n");
+  CAPTURE(mapped.out);
+  CHECK(contains(mapped.out, "(DQ701's map)"));
+  CHECK(count_matching(mapped.out,
+                       R"("code":"DQ701","check":"split-misdated","severity":"error")") == 1);
+}
+
+TEST_CASE("DE-17: a dividend above the close before a same-day reverse split is no rule break") {
+  std::vector<Bar> bars = stock(400, 3.0, 0.02, 65);
+  const double prev = std::round(bars[199].close * 100.0) / 100.0;
+  const double amount = prev * 10.0 * 0.8;  // 1:10, then 80% of the new price paid out
+  split(bars, 200, 10.0 * 0.2);
+  const std::string actions = std::string{kActionsHeader} + "A," + day(200) + ",split,1,10,\nA," +
+                              day(200) + ",dividend,,," + fixed(amount, 4) + "\n";
+  const Result r = check(bars_csv("A", bars), {{"a.csv", actions}},
+                         {"--isolated", "--select", "DQ705", "--format", "jsonl", "--show-info",
+                          "--actions", "a.csv"});
+  CAPTURE(r.out);
+  CHECK_FALSE(contains(r.out, R"("kind":"exceeds_price")"));
+}
+
+TEST_CASE("DE-17: a split and a distribution on one ex-date is no ratio mismatch") {
+  // AVZO's 1:2 with a $27.80 distribution the same day: the bars move by the
+  // ratio less the cash, on either share basis.
+  const auto run_with = [](const std::vector<Bar>& bars, const std::string& actions) {
+    return check(bars_csv("A", bars), {{"a.csv", std::string{kActionsHeader} + actions}},
+                 {"--isolated", "--select", "DQ7", "--format", "jsonl", "--show-info", "--actions",
+                  "a.csv"});
+  };
+  std::vector<Bar> base = stock(400, 30.0, 0.012, 61);
+  const double prev = std::round(base[199].close * 100.0) / 100.0;
+
+  SUBCASE("cash per share after the split") {
+    std::vector<Bar> bars = base;
+    const double amount = 0.45 * prev * 2.0;  // 45% of the post-split price
+    split(bars, 200, 2.0 - amount / prev);
+    const std::string dividend = "A," + day(200) + ",dividend,,," + fixed(amount, 4) + "\n";
+    const Result r = run_with(bars, "A," + day(200) + ",split,1,2,\n" + dividend);
+    CAPTURE(r.out);
+    CHECK(count_matching(r.out, R"("code":"DQ703")") == 0);
+    // Without the distribution on file the same bars contradict the split.
+    const Result alone = run_with(bars, "A," + day(200) + ",split,1,2,\n");
+    CAPTURE(alone.out);
+    CHECK(count_matching(alone.out, R"("code":"DQ70)") == 1);
+  }
+  SUBCASE("cash per share before the split") {
+    std::vector<Bar> bars = base;
+    const double amount = 0.45 * prev;
+    split(bars, 200, 2.0 * (1.0 - amount / prev));
+    const std::string dividend = "A," + day(200) + ",dividend,,," + fixed(amount, 4) + "\n";
+    const Result r = run_with(bars, "A," + day(200) + ",split,1,2,\n" + dividend);
+    CAPTURE(r.out);
+    CHECK(count_matching(r.out, R"("code":"DQ703")") == 0);
+  }
+  SUBCASE("a move the cash does not explain is still a mismatch") {
+    std::vector<Bar> bars = base;
+    split(bars, 200, 0.5);  // a 2:1 in the bars, a 1:2 on file
+    const double amount = 0.05 * prev;
+    const std::string dividend = "A," + day(200) + ",dividend,,," + fixed(amount, 4) + "\n";
+    const Result r = run_with(bars, "A," + day(200) + ",split,1,2,\n" + dividend);
+    CAPTURE(r.out);
+    CHECK(count_matching(r.out, R"("code":"DQ703")") == 1);
+  }
+}
+
 TEST_CASE("a split on file needs no volume to confirm it, and one missing from the file does") {
   // Share volume unchanged across the split: a feed whose "unadjusted" volume is
   // adjusted already, or a reverse split's burst of trading.

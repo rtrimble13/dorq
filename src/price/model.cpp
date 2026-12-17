@@ -545,6 +545,9 @@ class Scorer {
     return jump_gain(j, ratio, f_.ret[j]);
   }
   [[nodiscard]] double jump_gain(std::size_t j, double ratio, double ret) const;
+  // jump_gain of the split at its ex-date's bar `ex`, with a distribution on file
+  // that comes off the price with it (DE-17).
+  [[nodiscard]] double split_gain(const SplitAction& split, std::size_t ex, double ret) const;
   // `skip`: bars whose move cannot be this split's (a bad print's edges, another
   // split on file at the same ratio).
   [[nodiscard]] Elsewhere jump_elsewhere(std::size_t ex, double rho, int window,
@@ -1149,6 +1152,36 @@ void Scorer::segment_terms(const Candidate& c, std::vector<Term>& terms) const {
     terms.push_back(std::move(listing));
   }
 
+  // DE-17: how often the series trades. A long gap says another security's history
+  // follows only on a series that otherwise trades: one that has a bar on a few
+  // sessions in ten goes weeks without one as a matter of course. The odds of the
+  // gap under the same security, (1 - density), against a series that trades on
+  // the reference share of sessions, lower a history segment's; never raise it.
+  // Not where the bars change source (DE-22): the segment is then considered for
+  // the seam, with a gap or without, and a gap there takes nothing from it.
+  if (!c.seam) {
+    constexpr int kDensitySessions = 250;
+    constexpr double kReferenceDensity = 0.95;
+    constexpr double kFloor = 0.01;
+    int sessions = 0;
+    int bars = 0;
+    for (std::size_t j = c.t - 1; j > 0 && sessions < kDensitySessions; --j) {
+      sessions += f_.elapsed[j];
+      ++bars;
+    }
+    if (sessions >= kDensitySessions / 2) {
+      const double density = std::min(1.0, static_cast<double>(bars) / sessions);
+      const double odds =
+          std::max(0.0, std::log((1.0 - density + kFloor) / (1.0 - kReferenceDensity + kFloor)));
+      if (odds > 0.0) {  // a series that trades is judged as before
+        Term trading = uniform_term("trading_density", density, odds);
+        at(trading, H::kHistorySegment) = 0.0;
+        trading.note = "bars / sessions, the year before the gap";
+        terms.push_back(std::move(trading));
+      }
+    }
+  }
+
   const double shift = 0.5 * std::log(f_.backward[c.t].variance() / f_.forward[c.t].variance());
   Term vol = uniform_term("volatility_shift", std::exp(shift), log_normal_pdf(shift, 0.0, 0.35));
   at(vol, H::kHistorySegment) = log_normal_pdf(shift, 0.0, 1.0);
@@ -1482,6 +1515,7 @@ std::vector<StaleRun> Scorer::stale_runs() const {
     double after_repeat = 0.0;
     double repeat_after_repeat = 0.0;
     std::vector<double> close_moves;  // |close - close before|, traded bars nearby
+    std::vector<double> volumes;      // traded bars nearby, the run left out
     for (std::size_t j = std::max<std::size_t>(from, 2); j < to; ++j) {
       if ((j >= run.first && j <= run.last + 1) || !traded(j)) {
         continue;
@@ -1491,7 +1525,18 @@ std::vector<StaleRun> Scorer::stale_runs() const {
       (was ? after_repeat : after_move) += 1.0;
       (was ? repeat_after_repeat : repeat_after_move) += is ? 1.0 : 0.0;
       close_moves.push_back(std::fabs(close(j) - close(j - 1)));
+      if (const double v = volume(j); std::isfinite(v) && v > 0.0) {
+        volumes.push_back(v);
+      }
     }
+    // DE-17: how much the series traded on each repeat, against its usual (the
+    // median of the traded bars nearby). A price moves with trading, its variance
+    // about in proportion to it (the volume clock): a day with a tenth of the
+    // usual volume carries about a tenth of a day's variance, and a repeated close
+    // is that much likelier. Never more than a whole day's, so no repeat becomes
+    // less likely than the move's own sd makes it.
+    constexpr double kLeastActivity = 0.01;
+    const double usual_volume = volumes.empty() ? 0.0 : stats::median(std::move(volumes));
     // The grid, with the lattice the prices nearby sit on. A price only a few steps
     // of it wide (a sub-dime stock in cents, an eighth-dollar stock in sixteenths)
     // seldom moves a whole step: runs are how it trades. The lattice is read on
@@ -1524,7 +1569,11 @@ std::vector<StaleRun> Scorer::stale_runs() const {
     for (std::size_t j = run.first; j <= run.last; ++j) {
       // The true price's move, without the bid-ask bounce: a close stays put while
       // the price moves less than half a step, whichever side the last trade hit.
-      const double sd = sig * std::sqrt(static_cast<double>(f_.elapsed[j]));
+      const double v = volume(j);
+      const double activity = usual_volume > 0.0 && std::isfinite(v) && v > 0.0
+                                  ? std::clamp(v / usual_volume, kLeastActivity, 1.0)
+                                  : 1.0;
+      const double sd = sig * std::sqrt(static_cast<double>(f_.elapsed[j]) * activity);
       const double half_step = 0.5 * std::max(price_grid(j - 1, j), lattice);
       const double h = f_.log_scale ? std::log1p(half_step / close(j - 1)) : half_step;
       const double model = std::clamp(1.0 - tail(h, sd), 1e-300, 1.0);
@@ -1560,6 +1609,38 @@ int Scorer::sessions_from(std::size_t from, std::size_t to) const {
     sessions += f_.elapsed[i];
   }
   return to < from ? -sessions : sessions;
+}
+
+// A cash distribution on file with the split's ex-date comes off the price too, so
+// the bars move by factor - D / prev (D per share after the split) or
+// factor * (1 - D / prev) (per share before it), not by the ratio alone. Which
+// basis the file uses is not known; with the distribution unexplained (its amount
+// wrong, or not paid), the ratio alone.
+double Scorer::split_gain(const SplitAction& split, std::size_t ex, double ret) const {
+  const double factor = split.price_factor();
+  const double alone = jump_gain(ex, std::log(factor), ret);
+  if (!f_.log_scale || actions_ == nullptr) {
+    return alone;
+  }
+  double amount = 0.0;
+  for (const DividendAction& dividend : actions_->dividends) {
+    if (dividend.ex_date > date(ex - 1) && dividend.ex_date <= date(ex) && dividend.amount > 0.0) {
+      amount += dividend.amount;
+    }
+  }
+  const double paid = amount / close(ex - 1);  // as a share of the close before
+  if (!(paid > 0.0) || !(paid < factor)) {
+    return alone;
+  }
+  constexpr double kRatioAlone = 0.25;
+  constexpr double kEachBasis = 0.375;
+  double mix = stats::log_add(std::log(kRatioAlone) + alone,
+                              std::log(kEachBasis) + jump_gain(ex, std::log(factor - paid), ret));
+  if (paid < 1.0) {
+    mix = stats::log_add(
+        mix, std::log(kEachBasis) + jump_gain(ex, std::log(factor * (1.0 - paid)), ret));
+  }
+  return mix;
 }
 
 // log [p(move | a jump of log ratio `ratio`) / p(move | ordinary)] at bar j: the
@@ -1682,7 +1763,8 @@ std::vector<SplitFinding> Scorer::split_findings(const std::vector<PriceFinding>
       }
     }
     const double rho = std::log(split.price_factor());
-    const double at_ex = jump_gain(ex, rho, across[ex].value_or(f_.ret[ex]));
+    const double move_at_ex = across[ex].value_or(f_.ret[ex]);
+    const double at_ex = split_gain(split, ex, move_at_ex);
     const Elsewhere near = jump_elsewhere(ex, rho, kMisdatedWindow, skip);
     const Elsewhere wide = jump_elsewhere(ex, rho, kDoubleWindow, skip);
     std::string observed;

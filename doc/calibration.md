@@ -209,6 +209,51 @@ min_code_observations = 50   # a statement code's own map needs this many points
 The settings change no check's output, so a config that leaves them unset hashes
 as before.
 
+## A bars code's own map, and its ceiling (DE-17)
+
+The price fit's `p_error_map` is one map for every DQ2xx finding. Since 0.23.0
+each bars or point-series check that judges (DQ106, DQ107, DQ2xx to DQ7xx; not the
+rule checks DQ101 to DQ105, DQ108 and DQ109) may also have a map of its own, and
+until it has one a **ceiling**:
+
+```toml
+[calibration.codes]      # written by `dorq calibrate`
+DQ501 = [[0.6, 0.08], [0.95, 0.31]]
+
+[calibration.ceiling]    # p_error at most this, until the code has a map
+DQ701 = 0.85             # dorq's own: DQ107 and DQ701 to DQ704 at 0.85
+DQ401 = 0.55             # a caller's, from its audit: under warn, so info
+```
+
+- **The ceiling.** A structural heuristic is not certain: a split misdated by
+  a few sessions (DQ701), a ratio that does not match (DQ703) or a flat bar on
+  volume (DQ107) each have innocent explanations a model does not weigh. So their
+  p_error is at most 0.85 by default, at warn, until a map fitted on labels says
+  otherwise. A caller whose audit found a code mostly wrong sets a lower one
+  (priors/fafnir.toml sets 0.55, under warn, for DQ202, DQ401, DQ501, DQ701,
+  DQ703 and DQ705, and 0.85 for DQ205). A finding certain by a rule the row breaks, such as
+  DQ705's negative dividend, is never capped.
+- **A code's own map** replaces the ceiling. `dorq calibrate` fits one for each
+  bars code with at least `min_code_observations` training points and two of each
+  outcome, on the reports as the fitted settings make them (DQ502 left out). A
+  report is an error when a fault label within three days of it expects its code
+  (or names none), clean when a market fact on its span covers its code, and not
+  judged when a fault there expects other codes: it is no false positive of its
+  own. With `--clean-unlabelled`, every other unjudged report is clean.
+  The cross-sectional checks (DQ303, DQ306, DQ601) are not fitted.
+  The TOML lists every code a label judged, with its count and its expected
+  calibration error before and after its map; a code with too few keeps its
+  ceiling.
+- Both apply in one place, after every check and before the severity filter, to
+  held, cross-sectional and streamed results alike. A finding's severity only ever
+  falls: a cap below the info threshold leaves it at info, and a map that raises
+  p_error leaves its severity as the check set it. The message says what was done
+  ("calibrated P(error) = 0.31 (DQ501's map)", or "P(error) held at 0.85 until
+  DQ701 has a calibration map"); `p_error` is the value after it.
+
+dorq's own ceilings are left out of the config hash; a caller's ceilings and
+every code map are in it.
+
 ## Statements
 
 `dorq calibrate` on a statements input fits the statement checks to labels about

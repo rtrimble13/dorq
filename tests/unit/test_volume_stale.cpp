@@ -412,3 +412,103 @@ TEST_CASE("N2: DQ501 leaves a pinned price alone, and a thin series' runs at inf
         1);
   CHECK(contains(thin.out, R"("thin_series":true)"));
 }
+
+TEST_CASE("DE-17: DQ501 on the volume clock, a quiet day's repeat likelier") {
+  // A stock moving ~1% a day on a cent grid at $20: a repeated close is rare
+  // on its usual volume, and common on a tenth of it.
+  std::vector<Bar> busy = stock(400, 20.0, 0.01, 3e5, 62);
+  for (std::size_t i = 201; i <= 205; ++i) {
+    busy[i].close = busy[200].close;
+    busy[i].open = busy[i].close;
+    busy[i].high = std::max(busy[i].high, busy[i].close);
+    busy[i].low = std::min(busy[i].low, busy[i].close);
+  }
+  std::vector<Bar> quiet = busy;
+  for (std::size_t i = 201; i <= 205; ++i) {
+    quiet[i].volume = std::round(quiet[i].volume / 50.0);
+  }
+  const auto p_error = [](const std::vector<Bar>& bars) {
+    const Result r = run({"--isolated", "--select", "DQ501", "--format", "jsonl", "--show-info"},
+                         bars_csv("Q", bars));
+    const std::size_t at = r.out.find(R"("p_error":)");
+    return at == std::string::npos ? 0.0 : std::stod(r.out.substr(at + 10));
+  };
+  const double p_busy = p_error(busy);
+  const double p_quiet = p_error(quiet);
+  CAPTURE(p_busy);
+  CAPTURE(p_quiet);
+  CHECK(p_busy > 0.6);
+  CHECK(p_quiet < p_busy);
+}
+
+TEST_CASE("DE-17: DQ401 weighs whether the moves follow the volume") {
+  // Volume up a hundred times with the moves ten times wider: the stock trades
+  // differently, it was not rescaled. The same volume step on unchanged moves
+  // is a change of units.
+  std::vector<Bar> regime = stock(500, 40.0, 0.004, 2e4, 63);
+  std::vector<Bar> wide = stock(500, 40.0, 0.04, 2e6, 64);
+  const double level = regime[249].close / wide[249].close;
+  for (std::size_t i = 250; i < 500; ++i) {
+    Bar b = wide[i];
+    b.open *= level;
+    b.high *= level;
+    b.low *= level;
+    b.close *= level;
+    regime[i] = b;
+  }
+  const auto args = {"--isolated", "--select", "DQ401", "--format", "jsonl", "--show-info"};
+  const Result real = run(args, bars_csv("W", regime));
+  CAPTURE(real.out);
+  CHECK(count_matching(real.out, R"("severity":"error")") == 0);
+  CHECK(count_matching(real.out, R"("severity":"warn")") == 0);
+
+  std::vector<Bar> units = stock(500, 40.0, 0.004, 2e4, 63);
+  for (std::size_t i = 250; i < 500; ++i) {
+    units[i].volume *= 100.0;
+  }
+  const Result rescaled = run(args, bars_csv("W", units));
+  CAPTURE(rescaled.out);
+  CHECK(count_matching(rescaled.out,
+                       R"("code":"DQ401","check":"volume-scale-shift","severity":"error")") == 1);
+}
+
+TEST_CASE("DE-17: DQ205 weighs how often the series trades before the gap") {
+  // The same 150-session gap and a first close of 10 after it (twice the price
+  // before), on a series that trades every session and on one with a bar on about
+  // a third of them.
+  const auto p_error = [](double density) {
+    std::vector<Bar> bars = stock(700, 5.0, 0.01, 2e4, 66);
+    const double lift = 10.0 / bars[450].close;
+    for (std::size_t i = 450; i < bars.size(); ++i) {
+      bars[i].open *= lift;
+      bars[i].high *= lift;
+      bars[i].low *= lift;
+      bars[i].close *= lift;
+    }
+    bars[450].close = 10.0;
+    bars[450].high = std::max(bars[450].high, 10.0);
+    bars[450].low = std::min(bars[450].low, 10.0);
+    Noise keep(67);
+    const auto days = sessions(static_cast<int>(bars.size()));
+    std::string csv = "series,date,open,high,low,close,volume\n";
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+      const bool in_gap = i >= 300 && i < 450;
+      if (in_gap || (i > 0 && i < 300 && keep.uniform() > density)) {
+        continue;
+      }
+      const Bar& b = bars[i];
+      csv += "H," + days[i].to_string() + "," + fixed(b.open, 2) + "," + fixed(b.high, 2) + "," +
+             fixed(b.low, 2) + "," + fixed(b.close, 2) + "," + fixed(b.volume, 0) + "\n";
+    }
+    const Result r =
+        run({"--isolated", "--select", "DQ205", "--format", "jsonl", "--show-info"}, csv);
+    const std::size_t at = r.out.find(R"("p_error":)");
+    return at == std::string::npos ? 0.0 : std::stod(r.out.substr(at + 10));
+  };
+  const double dense = p_error(1.0);
+  const double thin = p_error(0.33);
+  CAPTURE(dense);
+  CAPTURE(thin);
+  CHECK(dense > 0.2);
+  CHECK(thin < dense);
+}

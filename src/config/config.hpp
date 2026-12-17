@@ -424,6 +424,32 @@ struct CalibrationSettings {
   bool operator==(const CalibrationSettings&) const = default;
 };
 
+// [calibration.codes] and [calibration.ceiling] (DE-17): what a report of a bars or
+// point-series check (DQ1xx to DQ8xx) is worth, by its code. A code with a map of
+// its own reports its p_error through it: `dorq calibrate` fits one on the labels
+// for each code with min_code_observations points. A code without one reports at
+// most its ceiling: a structural verdict whose posterior saturates is not certain
+// until labels show it is. Applied to every report after the checks have run, so
+// a price code's map takes the p_error as reported (after [calibration]
+// p_error_map). A severity is never raised by either: the check's own caps hold.
+struct CodeCalibration {
+  using Map = std::vector<std::pair<double, double>>;
+  std::map<std::string, Map, std::less<>> codes;       // by code ("DQ501")
+  std::map<std::string, double, std::less<>> ceiling;  // by code: the most without a map
+
+  // The defaults: a ceiling of 0.85 (warn under the default thresholds) on the
+  // structural verdicts, DQ107 and DQ701 to DQ704; no maps.
+  [[nodiscard]] static CodeCalibration defaults();
+  // Whether a code may have a map or a ceiling: a bars or point-series check.
+  [[nodiscard]] static bool applies(std::string_view code) noexcept;
+  // What becomes of a report's p: through the code's map; else capped at its
+  // ceiling; else p.
+  [[nodiscard]] double apply(std::string_view code, double p) const noexcept;
+  // Whether the code has a map of its own.
+  [[nodiscard]] bool mapped(std::string_view code) const noexcept;
+  bool operator==(const CodeCalibration&) const = default;
+};
+
 // `unverified` as the config file writes it: "exclude", "include" or "weight:0.5".
 [[nodiscard]] std::string unverified_text(const CalibrationSettings& settings);
 
@@ -554,6 +580,8 @@ struct Config {
   // [calibration] version: names the calibration in use (`dorq calibrate`).
   std::string calibration_version;
   CalibrationSettings calibration;
+  // [calibration.codes] and [calibration.ceiling] (DE-17).
+  CodeCalibration code_calibration = CodeCalibration::defaults();
 
   // Where the settings came from; empty when nothing was read.
   std::filesystem::path source;

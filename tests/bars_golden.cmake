@@ -1,9 +1,13 @@
 # The bars output on a dorq-synth universe, held to the hashes in EXPECTED: work
 # on another series kind (the statements of M9, DR-0901) must not change what a
-# bars run reports. The JSON Lines output is hashed with dorq's version blanked
-# and the input's directory removed; its config_hash stays in, so a release that
-# changes the hash of a bars run's settings fails here too. The text output, with
-# evidence and info, is hashed as it is.
+# bars run reports. The JSON Lines output is hashed with its numbers rounded to 10
+# significant digits (`dorq-synth round`), dorq's version blanked and the input's
+# directory removed. The rounding is for the C library: glibc versions differ in
+# the last bits of log and exp (ADR 0001), so at full precision the hash was the
+# build host's own. A number moved by 1e-9 of itself still changes the hash. The
+# output's config_hash stays in, so a release that changes the hash of a bars
+# run's settings fails here too. The text output, with evidence and info, is hashed
+# as it is.
 #
 # A change that is meant to move bars output (a price model fix) updates EXPECTED
 # with the hashes this prints, and says so in its pull request.
@@ -30,7 +34,13 @@ if(NOT status EQUAL 0)
   message(FATAL_ERROR "dorq --format text failed (${status})")
 endif()
 
-file(READ "${OUT}/results.jsonl" jsonl)
+execute_process(COMMAND "${SYNTH}" round --in "${OUT}/results.jsonl" --out
+                        "${OUT}/rounded.jsonl" --digits 10 RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+  message(FATAL_ERROR "dorq-synth round failed (${status})")
+endif()
+
+file(READ "${OUT}/rounded.jsonl" jsonl)
 string(REPLACE "${OUT}/" "" jsonl "${jsonl}")
 string(REGEX REPLACE "\"dorq\":{\"version\":\"[^\"]*\"" "\"dorq\":{\"version\":\"\"" jsonl
                      "${jsonl}")

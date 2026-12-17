@@ -77,7 +77,8 @@ notes (below).
    - above it once the code differs from the release's;
    - a minor bump at least once the bars output differs
      (`tests/data/bars-golden.sha256`): the hashes are the one machine-checkable
-     sign that what a check reports has changed;
+     sign that what a check reports has changed (numbers count to 10 significant
+     digits: the digits after those vary with the C library, ADR 0001);
    - README.md's install steps name the latest release, or this version.
 4. **`scripts/release.sh` is the release.** `prepare` (on a branch) moves the
    install steps to the version, checks the rules and commits `Release vX.Y.Z`,

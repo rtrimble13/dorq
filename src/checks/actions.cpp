@@ -332,12 +332,10 @@ double slip_posterior(double ratio, const std::vector<double>& others, double us
 }
 
 // DQ705 for dividend d of a series, if it is implausible.
-std::optional<Violation> judge_dividend(const Series& s,
-                                        const std::vector<DividendAction>& dividends, std::size_t d,
-                                        const PaymentRegimes& regimes,
-                                        const PriceSettings& settings,
-                                        const SeverityThresholds& thresholds,
-                                        const CheckInfo& info) {
+std::optional<Violation> judge_dividend(
+    const Series& s, const std::vector<DividendAction>& dividends,
+    const std::vector<SplitAction>& splits, std::size_t d, const PaymentRegimes& regimes,
+    const PriceSettings& settings, const SeverityThresholds& thresholds, const CheckInfo& info) {
   const DividendAction& dividend = dividends[d];
   const std::string amount = format_number(dividend.amount);
   const std::string ex = dividend.ex_date.to_string();
@@ -351,6 +349,20 @@ std::optional<Violation> judge_dividend(const Series& s,
     return std::nullopt;
   }
   const double prior_close = before ? s.close[*before] : 0.0;
+  // DE-17: a split on file between the close before and the ex-date changes the
+  // shares the amount may be per: AVZO's $27.80 on a 1:2, ex the same day, is
+  // above the $15.47 close before and below the $30.94 it is after the split. A
+  // dividend is at or above the price only above both.
+  double basis = prior_close;
+  if (before) {
+    double factor = 1.0;
+    for (const SplitAction& split : splits) {
+      if (split.ex_date > s.date[*before] && split.ex_date <= dividend.ex_date) {
+        factor *= split.price_factor();
+      }
+    }
+    basis = std::max(prior_close, prior_close * factor);
+  }
   // The close on the ex-date (or the first bar after it), against the close before
   // less the amount.
   std::optional<ExDateMove> moved;
@@ -382,6 +394,7 @@ std::optional<Violation> judge_dividend(const Series& s,
   };
   if (dividend.amount < 0.0) {
     v.severity = Severity::kError;
+    v.rule = true;  // no dividend is negative: certain, whatever DQ705's calibration
     v.message = "dividend " + amount + " ex " + ex + " is negative";
     v.detail.push_back({"kind", std::string{"negative"}});
   } else if (dividend.amount == 0.0) {
@@ -392,8 +405,9 @@ std::optional<Violation> judge_dividend(const Series& s,
                 " pays nothing: an amount missing from the feed, or a distribution that is not "
                 "cash";
     v.detail.push_back({"kind", std::string{"zero"}});
-  } else if (dividend.amount >= prior_close) {
+  } else if (dividend.amount >= basis) {
     v.severity = Severity::kError;
+    v.rule = true;  // a cash dividend is less than the price it comes off
     v.line = s.line[*before];
     v.message = "dividend " + amount + " ex " + ex + " is at or above the close before it, " +
                 significant(prior_close, 6) + " on " + s.date[*before].to_string();
@@ -536,8 +550,9 @@ void DividendImplausible::run(const SeriesContext& context, std::vector<Violatio
   const std::vector<DividendAction>& dividends = context.actions->dividends;
   const PaymentRegimes regimes = payment_regimes(dividends);
   for (std::size_t d = 0; d < dividends.size(); ++d) {
-    if (std::optional<Violation> v = judge_dividend(context.series, dividends, d, regimes,
-                                                    context.price, context.thresholds, info())) {
+    if (std::optional<Violation> v =
+            judge_dividend(context.series, dividends, context.actions->splits, d, regimes,
+                           context.price, context.thresholds, info())) {
       out.push_back(std::move(*v));
     }
   }
