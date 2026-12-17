@@ -400,7 +400,13 @@ is re-measured. The next phase starts from that evidence, not from this table.
     recall at warn+ as before, gates as before (7 of 8; seed 8's DQ201 as under
     0.22.0); ECE 0.021-0.037 before, 0.024-0.039 after, from the 0.85 ceiling on
     split faults the synthetic universe makes certain.
-  - **Effect on the audit: not yet measured.** The next cycles on 0.23.0 start a
+  - **DQ205 lowered to 0.55 in 0.23.1.** Judged on the warehouse's verified labels
+    (full histories, at warn and above), its reports where the bars change source
+    were 1 right, 3 on another fault and 19 false; after a gap, 9 right and 3 false.
+    The refit on the same labels was not installed: its price map tops out at 0.52
+    (labels at their audit weights) or 0.61 (each label once), and severity only
+    falls, so the price checks would lose most of their right reports at warn.
+  - **Effect on the audit: not yet measured.** The next cycles on 0.23.1 start a
     new pool; an offline preview of the ceilings alone on the judged reports is in
     the pull request.
 
