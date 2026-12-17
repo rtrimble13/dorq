@@ -129,6 +129,9 @@ DQ913 precision 0.9
 DQ914 precision 0.9
 DQ915 precision 0.9
 DQ916 precision 0.9
+# DE-23: quarters to date in whole or in part. A year with no Q4 in force whose
+# key flows change sign cannot be told (seeds 1-6: 10 to 12 of 12 found).
+DQ916 recall 0.8
 # Share counts (DR-0908), at warn, with the actions: a split missing from the
 # actions, a context gap, on the narrowest step it leaves, and a count stored in
 # the wrong terms; a period's weighted-average and outstanding counts a power of ten

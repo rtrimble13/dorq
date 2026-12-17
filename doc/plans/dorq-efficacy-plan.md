@@ -166,7 +166,7 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars, from the caller's Phase 1 audit: a calibrated `p_error` (no 1.0 without deterministic evidence); DQ501 conditioned on the series' liquidity; DQ401, DQ202 and DQ205 weigh whether an old segment is internally consistent; DQ703 and DQ701 below certainty when the recorded split matches | M | ⬜ |
 | 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | ⬜ |
 | | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | 🔄 on branch `claude/de-22-source-load`, for 0.19.0 (§4.1) |
-| | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | ⬜ |
+| | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | 🔄 on branch `claude/de-23-dq916-partial`, for 0.21.0 (§4.1) |
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
 | | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | ⬜ |
@@ -329,6 +329,26 @@ is re-measured. The next phase starts from that evidence, not from this table.
     and DQ203 1-3 split-like seams.
   - **Effect on the audit: not yet measured.** It needs fafnir's DE-26 to export
     `core.daily_price.source` and `loaded_at`.
+- **2026-12-16.** DE-23 is implemented on `claude/de-23-dq916-partial`, for 0.21.0.
+  - Why DQ916 missed: its whole-year reading required every implied quarter to be
+    a quarter of the year's sign, so a flow with a one-off (equity raised in Q1:
+    its quarters to date equal) or a sign that changes in the year (operating cash
+    negative in Q1) failed, and with few judged flows the year fell under three;
+    and partial storage (one quarter to date, Q2 and Q3 only, no Q4 in force) was
+    not judged. Characterised on dorq-synth (seed 2's pre-revenue cash flow year);
+    the caller's 804 missed years are not available here to sample.
+  - The latest quarter to date is read off an exact tie with the year (Q4 = year;
+    Q3 + Q4; Q2 + Q3 + Q4), judged in its own terms' tolerance; a chain from Q2 or
+    that quarter alone, by which implies quarters on more flows. A year with three
+    quarters and no Q4 is judged on single-signed flows, at 0.9 at most.
+  - dorq-synth: `ytd_one_quarter`, `ytd_partial_chain` and `ytd_no_q4`, two each, on
+    their own random stream (the rest of each seed is as it was). `DQ916 recall 0.8`
+    joins the gate.
+  - Synthetic effect (seeds 1-6, 12 DQ916 labels each): reported as DQ916 69 of 72,
+    against 33 on 0.19.0, at precision 1.00 both; every other code's score is
+    unchanged. The 3 missed have no Q4 and mixed-sign key flows.
+  - **Effect on the audit: not yet measured.** The next statements cycle on 0.21.0
+    measures it against the 821 ytd labels.
 
 ## 5. Generality rules for this plan
 

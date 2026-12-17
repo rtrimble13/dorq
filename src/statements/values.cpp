@@ -1235,9 +1235,293 @@ void copied_rows(const ViewContext& vc, const Line& line, const std::vector<Trac
   }
 }
 
-// DQ916: a fiscal year's quarters stored year to date (quarter k the sum of 1 to k,
-// so Q4 is the year), or one quarter holding the year, judged on the flows --items
-// lists. A year with another count of quarters or years in force is not judged.
+// DQ916 (DE-23): how a fiscal year's quarters may be stored to date. Quarter k
+// "to date" holds the sum of quarters 1 to k. The latest quarter stored to date,
+// `last`, is what an exact tie with the year says: its value and the discrete
+// quarters after it sum to the year. The quarters to date before it are a
+// `chain` (each from Q2) or none (`last` alone).
+struct ToDateShape {
+  int last = 0;  // the fiscal quarter, 2 to 4
+  bool chain = false;
+};
+
+// One flow's quarters (by fiscal quarter, 1 to 4; NaN where not in force) read as
+// discrete under a shape: its discrete quarters, or nullopt when a quarter it
+// needs is not in force.
+std::optional<std::array<double, 4>> discrete_under(const std::array<double, 4>& q,
+                                                    const ToDateShape& shape) {
+  std::array<double, 4> d{};
+  double before = 0.0;   // the discrete sum of the quarters before
+  double to_date = 0.0;  // the last value read to date
+  for (int k = 0; k < 4; ++k) {
+    const double v = q.at(static_cast<std::size_t>(k));
+    const int quarter = k + 1;
+    const bool cumulative =
+        quarter == shape.last || (shape.chain && quarter > 1 && quarter < shape.last);
+    if (std::isnan(v)) {
+      d.at(static_cast<std::size_t>(k)) = std::numeric_limits<double>::quiet_NaN();
+      if (cumulative) {
+        return std::nullopt;
+      }
+      continue;
+    }
+    if (cumulative) {
+      // Under a chain, the quarter less the last to date (a quarter missing in
+      // between is folded into it); alone, the quarter less every one before.
+      d.at(static_cast<std::size_t>(k)) = shape.chain && to_date != 0.0 ? v - to_date : v - before;
+      to_date = v;
+    } else {
+      d.at(static_cast<std::size_t>(k)) = v;
+      if (shape.chain && quarter == 1) {
+        to_date = v;
+      }
+    }
+    before += d.at(static_cast<std::size_t>(k));
+  }
+  return d;
+}
+
+// Discrete quarters a year could hold: each at most the year in size; and, for a
+// flow whose year and stored quarters all share a sign, of that sign (or nil).
+bool plausible_quarters(const std::array<double, 4>& d, double year, bool one_sign,
+                        double tolerance) {
+  return std::all_of(d.begin(), d.end(), [&](double v) {
+    if (std::isnan(v)) {
+      return true;
+    }
+    if (std::fabs(v) > std::fabs(year) + tolerance) {
+      return false;
+    }
+    return !one_sign || std::fabs(v) <= tolerance || std::signbit(v) == std::signbit(year);
+  });
+}
+
+// A plausible quarter of `year`: of its sign, and a twentieth to 70% of it.
+bool quarter_like(double v, double year) {
+  return std::signbit(v) == std::signbit(year) && std::fabs(v) >= 0.05 * std::fabs(year) &&
+         std::fabs(v) <= 0.7 * std::fabs(year);
+}
+
+// A year's quarter rows by fiscal quarter: four in date order, or three whose
+// fiscal periods say which is not in force; nullopt for any other.
+std::optional<std::array<std::optional<std::size_t>, 4>> quarters_by_period(
+    const StatementRows& st, const std::vector<std::size_t>& quarters) {
+  std::array<std::optional<std::size_t>, 4> by{};
+  if (quarters.size() == 4) {
+    for (std::size_t k = 0; k < 4; ++k) {
+      by.at(k) = quarters[k];
+    }
+    return by;
+  }
+  for (const std::size_t r : quarters) {
+    const FiscalPeriod fp = st.fiscal_period[r];
+    if (fp < FiscalPeriod::kQ1 || fp > FiscalPeriod::kQ4 ||
+        by.at(static_cast<std::size_t>(fp) - 1)) {
+      return std::nullopt;
+    }
+    by.at(static_cast<std::size_t>(fp) - 1) = r;
+  }
+  return by;
+}
+
+// One year's flows as DQ916 counts them (DE-23): the flows judged; by latest
+// quarter to date (index 2 to 4) those tied to the year, and those whose
+// discrete quarters are possible and are quarters, read as a chain from Q2 ([0])
+// or alone ([1]); and, with four quarters, those of which each quarter alone
+// holds the year.
+struct YearVotes {
+  std::size_t judged = 0;
+  std::array<std::size_t, 5> ties{};
+  std::array<std::array<std::size_t, 5>, 2> loose{};
+  std::array<std::array<std::size_t, 5>, 2> strict{};
+  std::array<std::size_t, 4> holds_year{};
+};
+
+// One flow's quarters (NaN where not in force), with its year: the tie for the
+// latest quarter to date `last`, and the shapes it reads as.
+void vote_to_date(const std::array<double, 4>& q, double year, bool one_sign, int last,
+                  const StatementSettings& settings, YearVotes& votes) {
+  const bool q4 = !std::isnan(q[3]);
+  double sum = 0.0;
+  for (const double v : q) {
+    sum += std::isnan(v) ? 0.0 : v;
+  }
+  // The tie: the quarter to date and the discrete ones after it sum to the year,
+  // within the tie's own terms' tolerance (a quarter far off elsewhere, a unit
+  // error, must not widen it). Without Q4 there is none: the year less Q3 is then
+  // Q4, and the evidence is that it is a quarter where the year less every quarter
+  // stored is none (a single-signed flow).
+  double tied = q.at(static_cast<std::size_t>(last) - 1);
+  double terms = std::max(std::fabs(year), std::fabs(tied));
+  for (int k = last; k < 4; ++k) {
+    tied += q.at(static_cast<std::size_t>(k));
+    terms = std::max(terms, std::fabs(q.at(static_cast<std::size_t>(k))));
+  }
+  const double tolerance = std::max(settings.identity_share * terms, settings.tie_floor);
+  const bool tie = q4 ? std::fabs(tied - year) <= tolerance
+                      : one_sign && last == 3 && std::signbit(year - sum) != std::signbit(year) &&
+                            std::fabs(year - sum) > tolerance && quarter_like(year - q[2], year);
+  if (!tie) {
+    return;
+  }
+  const auto at = static_cast<std::size_t>(last);
+  ++votes.ties.at(at);
+  for (const bool chain : {true, false}) {
+    if (chain && last == 2) {
+      continue;  // Q2 alone and Q2's chain are one shape
+    }
+    const auto d = discrete_under(q, {.last = last, .chain = chain});
+    if (!d || !plausible_quarters(*d, year, one_sign, tolerance)) {
+      continue;
+    }
+    ++votes.loose.at(chain ? 0 : 1).at(at);
+    if (std::all_of(d->begin(), d->end(),
+                    [&](double v) { return std::isnan(v) || quarter_like(v, year); })) {
+      ++votes.strict.at(chain ? 0 : 1).at(at);
+    }
+  }
+}
+
+// One flow of the year (column), into the votes.
+void vote_flow(const std::vector<double>& column, std::size_t annual,
+               const std::array<std::optional<std::size_t>, 4>& by_quarter,
+               const StatementSettings& settings, YearVotes& votes) {
+  const double year = column[annual];
+  std::array<double, 4> q{};
+  double sum = 0.0;
+  double scale = std::fabs(year);
+  bool one_sign = true;
+  bool four = true;
+  for (std::size_t k = 0; k < 4; ++k) {
+    const std::optional<std::size_t>& row = by_quarter.at(k);
+    if (!row) {
+      q.at(k) = std::numeric_limits<double>::quiet_NaN();
+      four = false;
+      continue;
+    }
+    q.at(k) = column[*row];
+    sum += q.at(k);
+    scale = std::max(scale, std::fabs(q.at(k)));
+    one_sign = one_sign && (q.at(k) == 0.0 || std::signbit(q.at(k)) == std::signbit(year));
+  }
+  const double tolerance = std::max(settings.identity_share * scale, settings.tie_floor);
+  if (!std::isfinite(sum) || !std::isfinite(year) || std::fabs(year) <= tolerance) {
+    return;
+  }
+  ++votes.judged;
+  if (four && std::fabs(sum - year) <= tolerance) {
+    return;  // the year's quarters sum to it: neither
+  }
+  if (four) {
+    for (std::size_t k = 0; k < 4; ++k) {
+      if (std::fabs(q.at(k) - year) <= tolerance && quarter_like(year - (sum - q.at(k)), year)) {
+        ++votes.holds_year.at(k);
+      }
+    }
+  }
+  for (int last = 2; last <= 4; ++last) {
+    if (by_quarter.at(static_cast<std::size_t>(last) - 1)) {
+      vote_to_date(q, year, one_sign, last, settings, votes);
+    }
+  }
+}
+
+bool most_of(std::size_t fit, std::size_t judged) { return fit >= 3 && 2 * fit >= judged; }
+
+ValueFinding holds_year_finding(std::size_t row, std::size_t fit, std::size_t judged,
+                                std::int32_t fiscal_year) {
+  ValueFinding f = structure_finding(ValueKind::kAnnualInQuarter, ValueScope::kRow, row,
+                                     3 * fit >= 2 * judged ? 0.95 : 0.9);
+  f.items = fit;
+  f.present = judged;
+  f.fiscal_year = fiscal_year;
+  f.evidence.push_back(
+      {"quarter_is_year", static_cast<std::int64_t>(fit), 0.0,
+       std::to_string(fit) + " of " + std::to_string(judged) + " flows equal the year's"});
+  return f;
+}
+
+// The year's quarters to date, Q`first` to Q`last` (those in force), from `votes`.
+ValueFinding to_date_finding(const std::array<std::optional<std::size_t>, 4>& by_quarter, int first,
+                             int last, const YearVotes& votes, std::int32_t fiscal_year) {
+  const bool q4 = by_quarter[3].has_value();
+  const std::size_t fit = votes.ties.at(static_cast<std::size_t>(last));
+  while (!by_quarter.at(static_cast<std::size_t>(first) - 1)) {
+    ++first;
+  }
+  // The caller's `last` is in force, so the loop stops at it at the latest.
+  const std::size_t from = by_quarter.at(static_cast<std::size_t>(first) - 1).value_or(0);
+  const std::size_t to = by_quarter.at(static_cast<std::size_t>(last) - 1).value_or(from);
+  // Without Q4 the case rests on the quarters' signs, not a tie: 0.9 at most.
+  const double p = q4 && 3 * fit >= 2 * votes.judged ? 0.97 : 0.9;
+  ValueFinding f = structure_finding(ValueKind::kCumulative,
+                                     from == to ? ValueScope::kRow : ValueScope::kEra, from, p);
+  f.last_row = to;
+  f.rows = static_cast<std::size_t>(
+      std::count_if(by_quarter.begin() + first - 1, by_quarter.begin() + last,
+                    [](const std::optional<std::size_t>& r) { return r.has_value(); }));
+  f.items = fit;
+  f.present = votes.judged;
+  f.fiscal_year = fiscal_year;
+  f.first_quarter = first;
+  f.last_quarter = last;
+  f.quarter_in_force = q4;
+  f.evidence.push_back(
+      {"quarters_to_date", static_cast<std::int64_t>(fit), 0.0,
+       std::to_string(fit) + " of " + std::to_string(votes.judged) + " flows: " +
+           (q4 ? "Q" + std::to_string(last) + " and the quarters after it sum to the year"
+               : "the year less Q3 is a quarter, the year less the three "
+                 "quarters stored is not")});
+  return f;
+}
+
+// What a year's votes say: its DQ916 finding, or none.
+std::optional<ValueFinding> year_finding(
+    const std::array<std::optional<std::size_t>, 4>& by_quarter, const YearVotes& votes,
+    std::int32_t fiscal_year) {
+  // The latest quarter to date with most flows tied (the later on a tie).
+  int last = 0;
+  for (int k = 4; k >= 2; --k) {
+    const std::size_t n = votes.ties.at(static_cast<std::size_t>(k));
+    if (most_of(n, votes.judged) &&
+        (last == 0 || n > votes.ties.at(static_cast<std::size_t>(last)))) {
+      last = k;
+    }
+  }
+  if (last != 0) {
+    const auto lk = static_cast<std::size_t>(last);
+    // A chain where more flows read as one, by the strict test and then the
+    // loose; otherwise the latest quarter alone.
+    const auto& strict = votes.strict;
+    const auto& loose = votes.loose;
+    const bool chain =
+        last > 2 && (strict[0].at(lk) != strict[1].at(lk) ? strict[0].at(lk) > strict[1].at(lk)
+                                                          : loose[0].at(lk) > loose[1].at(lk));
+    if (last == 4 && !chain) {
+      // Q4 alone holds the year: a quarter holding its year.
+      return holds_year_finding(by_quarter[3].value_or(0), votes.ties.at(lk), votes.judged,
+                                fiscal_year);
+    }
+    return to_date_finding(by_quarter, chain ? 2 : last, last, votes, fiscal_year);
+  }
+  if (!by_quarter[3] || !std::all_of(by_quarter.begin(), by_quarter.end(),
+                                     [](const auto& r) { return r.has_value(); })) {
+    return std::nullopt;
+  }
+  // Q1 to Q3 holding the year, the other quarters their own.
+  for (std::size_t k = 0; k < 3; ++k) {
+    const std::optional<std::size_t>& row = by_quarter.at(k);
+    if (row && most_of(votes.holds_year.at(k), votes.judged)) {
+      return holds_year_finding(*row, votes.holds_year.at(k), votes.judged, fiscal_year);
+    }
+  }
+  return std::nullopt;
+}
+
+// DQ916: a fiscal year's quarters stored year to date, in whole or in part (quarter
+// k the sum of 1 to k), or one quarter holding the year, judged on the flows
+// --items lists. A year with two years in force, or fewer than three quarters, is
+// not judged.
 void cumulative_years(const ViewContext& vc, const Line& line, const std::vector<Track>& tracks,
                       std::vector<bool>& explained, std::vector<ValueFinding>& out) {
   if (!vc.have_items || !line.seasonal()) {
@@ -1250,87 +1534,36 @@ void cumulative_years(const ViewContext& vc, const Line& line, const std::vector
   }
   for (const auto& [fiscal_year, rows] : vc.years.at(static_cast<std::size_t>(line.statement))) {
     const auto& [quarters, annual] = rows;
-    if (quarters.size() != 4 || annual.size() != 1 ||
+    if (quarters.size() < 3 || quarters.size() > 4 || annual.size() != 1 ||
         !std::all_of(quarters.begin(), quarters.end(),
                      [&](std::size_t r) { return position.contains(r); })) {
       continue;
     }
-    std::size_t judged = 0;
-    std::size_t cumulative = 0;
-    std::array<std::size_t, 4> holds_year{};
-    for (const Track& t : tracks) {
-      if (!vc.info[t.item].flow) {
-        continue;
-      }
-      const std::vector<double>& column = st.items[t.item];
-      const double year = column[annual.front()];
-      std::array<double, 4> q{};
-      double sum = 0.0;
-      double scale = std::fabs(year);
-      for (std::size_t k = 0; k < 4; ++k) {
-        q.at(k) = column[quarters[k]];
-        sum += q.at(k);
-        scale = std::max(scale, std::fabs(q.at(k)));
-      }
-      const double tolerance = std::max(vc.settings.identity_share * scale, vc.settings.tie_floor);
-      if (!std::isfinite(sum) || !std::isfinite(year) || std::fabs(year) <= tolerance) {
-        continue;
-      }
-      ++judged;
-      if (std::fabs(sum - year) <= tolerance) {
-        continue;  // the year's quarters sum to it: neither
-      }
-      // A plausible quarter: of the year's sign, and a twentieth to 70% of it.
-      const auto quarter_like = [&](double v) {
-        return std::signbit(v) == std::signbit(year) && std::fabs(v) >= 0.05 * std::fabs(year) &&
-               std::fabs(v) <= 0.7 * std::fabs(year);
-      };
-      if (std::fabs(q.at(3) - year) <= tolerance && quarter_like(q.at(0)) &&
-          quarter_like(q.at(1) - q.at(0)) && quarter_like(q.at(2) - q.at(1)) &&
-          quarter_like(q.at(3) - q.at(2))) {
-        ++cumulative;
-      }
-      for (std::size_t k = 0; k < 4; ++k) {
-        if (std::fabs(q.at(k) - year) <= tolerance && quarter_like(year - (sum - q.at(k)))) {
-          ++holds_year.at(k);
-        }
-      }
-    }
-    const auto most = [judged](std::size_t fit) { return fit >= 3 && 2 * fit >= judged; };
-    if (most(cumulative)) {
-      ValueFinding f = structure_finding(ValueKind::kCumulative, ValueScope::kEra, quarters[1],
-                                         3 * cumulative >= 2 * judged ? 0.97 : 0.9);
-      f.last_row = quarters[3];
-      f.rows = 3;
-      f.items = cumulative;
-      f.present = judged;
-      f.fiscal_year = fiscal_year;
-      f.evidence.push_back({"quarters_to_date", static_cast<std::int64_t>(cumulative), 0.0,
-                            std::to_string(cumulative) + " of " + std::to_string(judged) +
-                                " flows: Q4 is the year, and each quarter less the one before "
-                                "is a quarter"});
-      for (std::size_t k = 1; k < 4; ++k) {
-        explained[position.at(quarters[k])] = true;
-      }
-      out.push_back(std::move(f));
+    const auto by_quarter = quarters_by_period(st, quarters);
+    if (!by_quarter) {
       continue;
     }
-    for (std::size_t k = 0; k < 4; ++k) {
-      if (!most(holds_year.at(k))) {
-        continue;
+    YearVotes votes;
+    for (const Track& t : tracks) {
+      if (vc.info[t.item].flow) {
+        vote_flow(st.items[t.item], annual.front(), *by_quarter, vc.settings, votes);
       }
-      ValueFinding f = structure_finding(ValueKind::kAnnualInQuarter, ValueScope::kRow, quarters[k],
-                                         3 * holds_year.at(k) >= 2 * judged ? 0.95 : 0.9);
-      f.items = holds_year.at(k);
-      f.present = judged;
-      f.fiscal_year = fiscal_year;
-      f.evidence.push_back({"quarter_is_year", static_cast<std::int64_t>(holds_year.at(k)), 0.0,
-                            std::to_string(holds_year.at(k)) + " of " + std::to_string(judged) +
-                                " flows equal the year's"});
-      explained[position.at(quarters[k])] = true;
-      out.push_back(std::move(f));
-      break;
     }
+    std::optional<ValueFinding> f = year_finding(*by_quarter, votes, fiscal_year);
+    if (!f) {
+      continue;
+    }
+    // The rows it reports are explained: no bad values, no large changes.
+    if (f->kind == ValueKind::kCumulative) {
+      for (int k = f->first_quarter; k <= f->last_quarter; ++k) {
+        if (const auto& r = by_quarter->at(static_cast<std::size_t>(k) - 1)) {
+          explained[position.at(*r)] = true;
+        }
+      }
+    } else {
+      explained[position.at(f->row)] = true;
+    }
+    out.push_back(std::move(*f));
   }
 }
 

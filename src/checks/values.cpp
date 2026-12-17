@@ -140,17 +140,31 @@ Violation structure_violation(const CheckInfo& info, const SeriesContext& contex
       v.detail.push_back({"repaired", f.repaired});
       break;
     }
-    case ValueKind::kCumulative:
+    case ValueKind::kCumulative: {
       error = "cumulative_quarter";
-      v.end_date = s.date[f.last_row];
+      if (f.last_row != f.row) {
+        v.end_date = s.date[f.last_row];
+      }
       v.known = std::max(known_of(s, f.row), known_of(s, f.last_row));
-      v.message = "the quarters of " + fy +
-                  " are stored year to date: Q2 to Q4 hold the sums from Q1, and Q4 the year" + of +
-                  " flows)";
+      const std::string first = "Q" + std::to_string(f.first_quarter);
+      const std::string last = "Q" + std::to_string(f.last_quarter);
+      std::string shape;
+      if (f.first_quarter == f.last_quarter) {
+        shape = last + " holds the sum from Q1, the other quarters their own";  // DE-23
+      } else if (f.last_quarter == 4) {
+        shape = first + " to Q4 hold the sums from Q1, and Q4 the year";
+      } else if (f.quarter_in_force) {
+        shape = first + " to " + last + " hold the sums from Q1, and Q4 its own quarter";
+      } else {
+        shape = first + " to " + last + " hold the sums from Q1, with no Q4 in force";
+      }
+      v.message = "the quarters of " + fy + " are stored year to date: " + shape + of + " flows)";
+      v.detail.push_back({"quarters_to_date", first == last ? last : first + "-" + last});
       v.detail.push_back({"fiscal_year", static_cast<std::int64_t>(f.fiscal_year)});
       v.detail.push_back({"items", static_cast<std::int64_t>(f.items)});
       v.detail.push_back({"present", static_cast<std::int64_t>(f.present)});
       break;
+    }
     case ValueKind::kAnnualInQuarter:
       error = "annual_in_quarter";
       v.message = "the quarter holds " + fy + "'s flows" + of + " equal the year's)";
