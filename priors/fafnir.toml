@@ -51,12 +51,17 @@ flat_bar_min_median_dollar_volume = 500000
 # price) is not capped. The other structural verdicts keep dorq's own ceiling of
 # 0.85 (warn). DQ201 (5 of 15) and DQ204 (2 of 5) are left to their maps.
 #
-# DQ205 is held at 0.85, not 0.55: its three judged reports were all gaps, and since
-# DE-22 it also reports a level shift where the bars change source, which fafnir
-# sends from 3.61.0 (DE-26). Under 0.55 no seam would be reported at warn.
+# DQ205 was at 0.85 in 0.23.0, on the argument that its three judged reports were
+# all gaps and that it now also reports a level shift where the bars change source
+# (DE-22), not judged then. The warehouse's 2,410 verified bars labels judge both
+# (2026-12-17, full histories of 1,470 securities, at warn and above): where the
+# source changes, 1 right, 3 on another fault and 19 false, most of them real market
+# moves; after a gap, 9 right and 3 false. At 0.55 the share of labelled faults found
+# at warn moves from 0.208 to 0.201 on the held-out series and from 0.145 to 0.142 on
+# the rest: other checks report nearly all of the same faults.
 [calibration.ceiling]
 DQ202 = 0.55
-DQ205 = 0.85
+DQ205 = 0.55
 DQ401 = 0.55
 DQ501 = 0.55
 DQ701 = 0.55

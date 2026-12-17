@@ -230,8 +230,8 @@ DQ401 = 0.55             # a caller's, from its audit: under warn, so info
   volume (DQ107) each have innocent explanations a model does not weigh. So their
   p_error is at most 0.85 by default, at warn, until a map fitted on labels says
   otherwise. A caller whose audit found a code mostly wrong sets a lower one
-  (priors/fafnir.toml sets 0.55, under warn, for DQ202, DQ401, DQ501, DQ701,
-  DQ703 and DQ705, and 0.85 for DQ205). A finding certain by a rule the row breaks, such as
+  (priors/fafnir.toml sets 0.55, under warn, for DQ202, DQ205, DQ401, DQ501,
+  DQ701, DQ703 and DQ705). A finding certain by a rule the row breaks, such as
   DQ705's negative dividend, is never capped.
 - **A code's own map** replaces the ceiling. `dorq calibrate` fits one for each
   bars code with at least `min_code_observations` training points and two of each
