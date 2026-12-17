@@ -88,6 +88,10 @@ struct Violation {
   Classification classification = Classification::kDataError;
   // Probability that this is a data error. Deterministic checks report 1.
   double p_error = 1.0;
+  // A finding certain by a rule the row breaks (a negative dividend), in a check
+  // whose other findings are judgements: [calibration.codes] and
+  // [calibration.ceiling] leave it alone (DE-17), as they leave the rule checks.
+  bool rule = false;
   std::optional<Date> date;      // absent only for a row whose date was unusable
   std::optional<Date> end_date;  // for a violation spanning a run of dates
   std::uint32_t line = 0;        // the source line, when one row is at fault

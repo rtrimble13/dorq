@@ -1,6 +1,7 @@
 # The bars output on dorq-synth seed 1 (tests/bars_golden.cmake), on Linux, GCC 13
 # and Clang 18 alike. A change meant to move bars output updates these and says so
-# in its pull request. Last moved by DE-21 (half days in DQ301's model: the last
-# digits of four long runs' healthy density and P(outage); the text is unchanged).
-jsonl 0e73ef97df5f060f50b40b67effc509a285034133b590847bda265d467c4384f
-text 9206f0fe9510d8fb577dea1011cc4c1a0c8fdb27b09d081aa84e305cff397e87
+# in its pull request. Last moved by DE-17 (DQ107 and DQ701 to DQ704 held at 0.85,
+# warn, without a map of their own; DQ401's volatility term and DQ501's volume clock
+# move p_error; DQ205 shows its trading density; no report added or lost).
+jsonl b9b27fa5e692f19634b4b706c87952b40b9fe0a4b1f028a203bcadbcea5682f2
+text 4c2765031d33335292e6fc27f6c2bb88b967dc8ced01d2bf7293be72d90dc4c4

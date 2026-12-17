@@ -163,7 +163,7 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | | [DE-12](https://github.com/rtrimble13/dorq/issues/44) | One condition, one report: fold versions with the same gap or value, identities broken by one field, and basic and diluted counts. Record keys change; a minor version | M | merged: [#65](https://github.com/rtrimble13/dorq/pull/65), released in 0.18.0 (§4.1) |
 | | [DE-13](https://github.com/rtrimble13/dorq/issues/45) | Provisional means pending: with the evidence after a bar missing, report at info unless the posterior without those terms reaches the error band and an independent term agrees (OHLC inconsistency, zero volume on a liquid series, an implausible level, peers). `kBlockDecay` and `revert_max_bars` become calibratable | M | merged: [#59](https://github.com/rtrimble13/dorq/pull/59), released in 0.16.0 (§4.1) |
 | | [DE-14](https://github.com/rtrimble13/dorq/issues/46) | DQ403, DQ107 and DQ705 become models (pooled rates across class, move size against the grid, an indicative-quote hypothesis) or default to info; their priors move to config | M | merged: [#61](https://github.com/rtrimble13/dorq/pull/61), released in 0.16.0 (§4.1) |
-| | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars, from the caller's Phase 1 audit: a calibrated `p_error` (no 1.0 without deterministic evidence); DQ501 conditioned on the series' liquidity; DQ401, DQ202 and DQ205 weigh whether an old segment is internally consistent; DQ703 and DQ701 below certainty when the recorded split matches | M | ⬜ |
+| | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars calibrated p_error, from the Phase 1 audit: a structural verdict (DQ107, DQ701-DQ704) holds below certainty until its code has a map (`[calibration.ceiling]`); a bars code's own map (`[calibration.codes]`, fitted by `calibrate`); DQ501 on the volume clock; DQ401 weighs whether the moves follow the volume; DQ205 weighs how often the series trades; DQ703 and DQ705 read a distribution on the split's ex-date | M | 🔄 on branch `claude/de-17-bars-calibration`, for 0.23.0 (§4.1) |
 | 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | 🔄 on branch `claude/de-21-cross-evidence`, for 0.22.0 (§4.1) |
 | | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | 🔄 on branch `claude/de-22-source-load`, for 0.19.0 (§4.1) |
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | 🔄 on branch `claude/de-23-dq916-partial`, for 0.21.0 (§4.1) |
@@ -375,6 +375,34 @@ is re-measured. The next phase starts from that evidence, not from this table.
     unchanged.
   - **Effect on the audit: not yet measured.** fafnir's DE-25 passes the peer
     groups; fafnir sets `cohort_by = ["exchange"]` in its own config to use it.
+- **2026-12-17.** DE-17 (#66) is implemented on
+  `claude/de-17-bars-calibration`, for 0.23.0, on top of DE-21 to DE-23, from the bars cycles' judged reports
+  (2026-11-25 to 12-15, dorq 0.18.0). The audit's labels are the measurement: no
+  constant was fitted to a judged unit.
+  - Ask 1: `[calibration.ceiling]`, by default 0.85 for DQ107 and DQ701 to DQ704,
+    applied with `[calibration.codes]` once, in the engine, to every bars result;
+    severity only falls. The rule checks (DQ101-DQ105, DQ108, DQ109) and a rule a
+    finding breaks (DQ705's negative dividend, or one above the price) are exempt.
+  - Ask 4's mechanism: `dorq calibrate` fits a map per bars code (DE-02's
+    `min_code_observations`, two of each outcome), and priors/fafnir.toml caps the
+    codes the audit found right on fewer than half their judged reports at 0.55,
+    under warn: DQ202, DQ401, DQ501, DQ701, DQ703, DQ705. DQ205 (0 of 3, all gaps)
+    is held at 0.85, at warn, since it now also reports DE-22's source seams. DQ201
+    (5 of 15) and DQ204 (2 of 5) are left to their maps.
+  - Ask 2: DQ501's repeat probability on the volume clock (a quiet day's variance
+    in proportion to its volume). Ask 3: DQ401 weighs the moves' volatility ratio
+    across the step; DQ205 the series' trading density before the gap, except where
+    the bars change source (DE-22's seam is the evidence there); DQ202 has
+    no model change and is capped for fafnir. DQ703 reads a same-day distribution
+    (JBIO's and AVZO's bars, replayed, no longer report either); DQ705 judges a
+    dividend against the post-split price.
+  - Synthetic effect (seeds 1-8, against 0.22.0): every code's precision and
+    recall at warn+ as before, gates as before (7 of 8; seed 8's DQ201 as under
+    0.22.0); ECE 0.021-0.037 before, 0.024-0.039 after, from the 0.85 ceiling on
+    split faults the synthetic universe makes certain.
+  - **Effect on the audit: not yet measured.** The next cycles on 0.23.0 start a
+    new pool; an offline preview of the ceilings alone on the judged reports is in
+    the pull request.
 
 ## 5. Generality rules for this plan
 

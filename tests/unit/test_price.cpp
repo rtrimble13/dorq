@@ -384,6 +384,57 @@ TEST_CASE("DE-22: a history stitched from two sources at another level") {
   }
 }
 
+TEST_CASE("DE-17 and DE-22: a thin series' gap is ordinary, and a change of source there is not") {
+  // A bar on a third of the sessions, then none for 150, and bars at 3.4 times the
+  // walk's price after them.
+  const std::vector<Row> all = walk(700, 50.0, 0.015, 1e6, 23);
+  std::vector<Row> rows;
+  std::size_t seam = 0;
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    if ((i < 300 && i % 3 != 0) || (i >= 300 && i < 450)) {
+      continue;
+    }
+    if (i == 450) {
+      seam = rows.size();
+    }
+    rows.push_back(all[i]);
+    if (i >= 450) {
+      scale_bar(rows.back(), 3.4);
+    }
+  }
+  const std::string at = R"("date":")" + rows[seam].date.to_string() + "\"";
+  // The finding at the gap, at any severity, with its evidence.
+  const auto finding = [&](const std::string& before) {
+    const Result result = run({"--isolated", "--select", "DQ2", "--format", "jsonl", "--show-info"},
+                              to_provenance_csv("A", rows, [&](std::size_t i) {
+                                return i < seam ? before : std::string{"vendorA"};
+                              }));
+    std::istringstream lines(result.out);
+    for (std::string line; std::getline(lines, line);) {
+      if (contains(line, at)) {
+        return line;
+      }
+    }
+    return std::string{};
+  };
+  const auto p_error = [](const std::string& line) {
+    const std::size_t from = line.find(R"("p_error":)");
+    return from == std::string::npos ? 0.0 : std::stod(line.substr(from + 10));
+  };
+  const std::string one = finding("vendorA");
+  const std::string two = finding("vendorB");
+  CAPTURE(one);
+  CAPTURE(two);
+  // One source: the gap says little on a series this thin.
+  CHECK(contains(one, "trading_density"));
+  // Two: the seam is the evidence, whole, whatever the series' density.
+  CHECK(contains(two, R"("code":"DQ205")"));
+  CHECK(contains(two, "source_seam"));
+  CHECK_FALSE(contains(two, "trading_density"));
+  CHECK(p_error(two) > p_error(one));
+  CHECK(p_error(two) >= 0.6);
+}
+
 TEST_CASE("DE-22: an era of another source's bars, undone where it ends") {
   std::vector<Row> rows = walk(400, 50.0, 0.015, 1e6, 22);
   for (std::size_t i = 200; i < 260; ++i) {

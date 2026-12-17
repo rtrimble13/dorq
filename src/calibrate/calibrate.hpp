@@ -92,6 +92,18 @@ struct Fit {
   double test_mean_log_lik = 0.0;
 };
 
+// DE-17: one bars code's own p_error map ([calibration.codes]), fitted on the
+// reports the checks make with the fitted settings that a label judges.
+struct CodeMapFit {
+  std::string code;
+  std::size_t points = 0;       // judged reports, training and held out
+  std::size_t errors = 0;       // of those, judged errors
+  std::size_t test_points = 0;  // held out
+  double ece_raw = 0.0;         // on the held-out points (all, without a hold-out): p as reported
+  double ece_mapped = 0.0;      // through the map
+  std::vector<std::pair<double, double>> map;  // empty: too few points
+};
+
 struct CalibrationReport {
   std::size_t labels = 0;          // in the file
   std::size_t unverified = 0;      // of those, not verified ([calibration] unverified)
@@ -110,6 +122,10 @@ struct CalibrationReport {
   double ece_before = 0.0;  // on the held-out observations, or all when none
   double ece_after = 0.0;
   std::string version;
+  // DE-17: every bars code a label judged a report of, by code; `map` set for
+  // those with min_code_observations training points and two of each outcome.
+  std::vector<CodeMapFit> code_maps;
+  std::size_t min_code_observations = 50;
 };
 
 [[nodiscard]] CalibrationReport calibrate(const std::vector<Series>& series,

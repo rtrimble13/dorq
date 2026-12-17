@@ -40,6 +40,29 @@ table_name = "core.daily_price"
 [integrity]
 flat_bar_min_median_dollar_volume = 500000
 
+# Codes fafnir's audit found mostly wrong (DE-17, #66; fafnir #267). Over the
+# Phase 1 bars cycles of 2026-11-25 to 2026-12-15 (dorq 0.18.0), at warn and
+# above, these were right on fewer than half of the reports an outside source
+# could judge: DQ202 1 of 3, DQ205 0 of 3, DQ401 1 of 4, DQ501 1 of 19, DQ701 1 of
+# 3, DQ703 0 of 4, DQ705 8 of 30. Until `dorq calibrate` fits a map of its own for
+# one ([calibration.codes] in the calibration this file's caller includes), it
+# reports at info: 0.55 is under the default warn threshold. A map replaces its
+# ceiling. A rule DQ705 applies (a negative dividend, or one at or above the
+# price) is not capped. The other structural verdicts keep dorq's own ceiling of
+# 0.85 (warn). DQ201 (5 of 15) and DQ204 (2 of 5) are left to their maps.
+#
+# DQ205 is held at 0.85, not 0.55: its three judged reports were all gaps, and since
+# DE-22 it also reports a level shift where the bars change source, which fafnir
+# sends from 3.61.0 (DE-26). Under 0.55 no seam would be reported at warn.
+[calibration.ceiling]
+DQ202 = 0.55
+DQ205 = 0.85
+DQ401 = 0.55
+DQ501 = 0.55
+DQ701 = 0.55
+DQ703 = 0.55
+DQ705 = 0.55
+
 # A NAV-priced fund (fafnir's own rule: asset_type 'fund', or is_fund on anything
 # that does not trade in sessions) strikes one price a day: a flat bar, on no
 # volume. The volume checks and the flat-bar check have nothing to judge, and a

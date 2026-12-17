@@ -137,6 +137,54 @@ constexpr double kNaturalScale = 0.5;      // natural shifts: Student t (4 dof),
 constexpr double kScreen = 0.5878;         // log 1.8: steps smaller than this are not judged
 constexpr double kRatioTolerance = 0.05;   // an error's step about its clean ratio
 
+// DE-17: the volume-volatility relation a real change in trading follows. The
+// moves' sd scales about as the square root of the volume's ratio; a stock's own
+// elasticity varies about it, and volatility also changes on its own.
+constexpr double kVolatilityElasticity = 0.5;
+// The share of real changes whose moves follow the volume; the rest (an index
+// inclusion, a market maker joining or leaving) leave the moves alone, as a change
+// of units does. Moves that follow the volume speak strongly for a real change;
+// moves that do not, only weakly for an error (at most 1 / (1 - 0.25) = 4/3).
+constexpr double kVolatilityFollows = 0.25;
+constexpr double kVolatilityDispersion = 0.35;  // natural spread of the log sd ratio
+constexpr double kVolatilityNoise = 1.17;       // sd of log MAD of n normal values, times sqrt(n)
+constexpr std::size_t kMinVolatilityMoves = 10;
+
+// The log ratio of the robust sd of the moves (per session) on the traded bars
+// after a step to those before it, and its standard error; nullopt with too few
+// moves either side.
+struct VolatilityStep {
+  double log_ratio = 0.0;
+  double se = 0.0;
+};
+
+std::optional<VolatilityStep> volatility_step(const PriceFeatures& f, const Traded& t,
+                                              std::size_t best, std::size_t window) {
+  std::vector<double> before;
+  std::vector<double> after;
+  for (std::size_t i = best - window; i < best + window; ++i) {
+    const std::size_t bar = t.bar[i];
+    if (bar == 0 || i == best) {
+      continue;  // no move into the first bar; the step's own move is the question
+    }
+    const double move = f.ret[bar] / std::sqrt(static_cast<double>(f.elapsed[bar]));
+    if (std::isfinite(move)) {
+      (i < best ? before : after).push_back(move);
+    }
+  }
+  if (before.size() < kMinVolatilityMoves || after.size() < kMinVolatilityMoves) {
+    return std::nullopt;
+  }
+  const double sb = stats::mad(before);
+  const double sa = stats::mad(after);
+  if (!(sb > 0.0) || !(sa > 0.0)) {
+    return std::nullopt;
+  }
+  return VolatilityStep{std::log(sa / sb),
+                        kVolatilityNoise * std::sqrt(1.0 / static_cast<double>(before.size()) +
+                                                     1.0 / static_cast<double>(after.size()))};
+}
+
 std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis, std::size_t window) {
   std::vector<Shift> shifts;
   const Traded t = traded_bars(s, analysis.features);
@@ -198,10 +246,24 @@ std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis, s
     if (price_moved || (std::fabs(dp) > 0.3 && std::fabs(dv + dp) < 0.3)) {
       continue;
     }
-    const double natural = std::log1p(-kShiftErrorPrior) +
-                           stats::student_t_log_pdf(dv, 4.0, std::hypot(kNaturalScale, noise));
-    const double error =
+    double natural = std::log1p(-kShiftErrorPrior) +
+                     stats::student_t_log_pdf(dv, 4.0, std::hypot(kNaturalScale, noise));
+    double error =
         std::log(kShiftErrorPrior) + clean_ratio_ll(dv, std::hypot(kRatioTolerance, noise));
+    // DE-17: whether the price's volatility follows the volume. A change of units
+    // multiplies every volume and leaves the moves alone; a real change in how much
+    // a stock trades often comes with a change in how much it moves, its sd about
+    // the square root of the volume's ratio (the volume clock). The log ratio of
+    // the moves' robust sd after and before is weighed under each.
+    if (const auto step = volatility_step(analysis.features, t, best, window)) {
+      const double spread = std::hypot(step->se, kVolatilityDispersion);
+      const double same = log_normal_pdf(step->log_ratio, 0.0, spread);
+      natural +=
+          stats::log_add(std::log(kVolatilityFollows) +
+                             log_normal_pdf(step->log_ratio, kVolatilityElasticity * dv, spread),
+                         std::log1p(-kVolatilityFollows) + same);
+      error += same;
+    }
     Shift shift;
     shift.k = best;
     shift.end = best;

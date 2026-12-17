@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "checks/check.hpp"
+#include "checks/coverage.hpp"
 #include "checks/coverage_model.hpp"
 #include "checks/cross.hpp"
 #include "checks/integrity.hpp"
@@ -505,7 +506,42 @@ Engine::Processed Engine::process(Work& work) const {
   return out;
 }
 
+namespace {
+
+// DE-17: each bars or point-series report through its code's map, or capped at its
+// ceiling without one ([calibration.codes], [calibration.ceiling]). The severity
+// follows the new p_error but never rises above what the check set: a check's own
+// caps (a pending finding, a thin series) hold. A report the map takes below
+// `info` stays, at info: it was reported, and what it is worth is now said.
+void calibrate_codes(std::vector<Violation>& violations, const CodeCalibration& calibration,
+                     const SeverityThresholds& thresholds) {
+  for (Violation& v : violations) {
+    if (v.check == nullptr || v.rule || !CodeCalibration::applies(v.check->code)) {
+      continue;
+    }
+    const double p = calibration.apply(v.check->code, v.p_error);
+    if (p == v.p_error) {
+      continue;
+    }
+    const Severity level = thresholds.for_probability(p).value_or(Severity::kInfo);
+    v.severity = std::min(v.severity, level);
+    if (calibration.mapped(v.check->code)) {
+      v.message += "; calibrated P(error) = " + format_probability(p) + " (" +
+                   std::string{v.check->code} + "'s map)";
+    } else {
+      v.message += "; P(error) held at " + format_probability(p) + " until " +
+                   std::string{v.check->code} + " has a calibration map";
+    }
+    v.p_error = p;
+  }
+}
+
+}  // namespace
+
 void Engine::filter_and_send(SeriesResult&& result) {
+  if (result.kind != SeriesKind::kStatements) {
+    calibrate_codes(result.violations, config_.code_calibration, config_.severity);
+  }
   drop_unreported(result);
   // By date (rows without one first, by line), then code. Stable, so a check's
   // own order breaks any remaining tie.
