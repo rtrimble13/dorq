@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -30,8 +31,10 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -2203,6 +2206,49 @@ int score(const std::string& labels_path, const std::string& results_path,
   return failed == 0 ? 0 : 1;
 }
 
+// Copies JSON Lines text, with each number that has a fraction or an exponent
+// rounded to `digits` significant digits. The last digit or two of such a number
+// depend on the C library's log and exp (ADR 0001), so the bars golden test
+// (tests/bars_golden.cmake) hashes this copy. Text inside strings and whole
+// numbers are copied as they are.
+std::string round_numbers(std::string_view text, int digits) {
+  std::string out;
+  out.reserve(text.size());
+  bool in_string = false;
+  for (std::size_t i = 0; i < text.size();) {
+    const char c = text[i];
+    if (in_string && c == '\\') {
+      out += text.substr(i, 2);
+      i += 2;
+      continue;
+    }
+    if (c == '"') {
+      in_string = !in_string;
+    }
+    if (in_string || (c != '-' && (c < '0' || c > '9'))) {
+      out += c;
+      ++i;
+      continue;
+    }
+    const std::string_view token = text.substr(i, text.find_first_not_of("+-.0123456789Ee", i) - i);
+    i += token.size();
+    double value = 0.0;
+    const auto [end, error] = std::from_chars(token.data(), token.data() + token.size(), value);
+    if (error != std::errc{} || end != token.data() + token.size()) {
+      throw std::runtime_error("not a number: " + std::string(token));
+    }
+    if (token.find_first_of(".Ee") == std::string_view::npos) {
+      out += token;
+      continue;
+    }
+    std::array<char, 64> buffer{};
+    const auto written = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value,
+                                       std::chars_format::general, digits);
+    out.append(buffer.data(), written.ptr);
+  }
+  return out;
+}
+
 int usage() {
   std::cerr << "usage: dorq-synth generate [--seed N] --out DIR\n"
                "       dorq-synth statements [--seed N] --out DIR\n"
@@ -2211,6 +2257,7 @@ int usage() {
                "       dorq-synth provenance [--seed N] --out DIR\n"
                "       dorq-synth feeds [--seed N] --out DIR\n"
                "       dorq-synth score --labels F --results F [--gates F] [--verbose]\n"
+               "       dorq-synth round --in F --out F [--digits N]\n"
                "       dorq-synth bench --copies K [--seed N] --out FILE\n";
   return 2;
 }
@@ -2322,6 +2369,20 @@ int main(int argc, char** argv) {
             .run({bars, ignored, ignored, ignored, ignored, ignored, ignored});
       }
       return bars ? 0 : 2;
+    }
+    if (args[1] == "round") {
+      const auto in = value("--in");
+      const auto out = value("--out");
+      if (!in || !out) {
+        return usage();
+      }
+      const int digits = std::stoi(value("--digits").value_or("10"));
+      const std::ifstream source(*in, std::ios::binary);
+      std::ostringstream text;
+      text << source.rdbuf();
+      std::ofstream rounded(*out, std::ios::binary);
+      rounded << round_numbers(text.str(), digits);
+      return source && rounded.flush() ? 0 : 2;
     }
     if (args[1] == "score") {
       const auto labels = value("--labels");

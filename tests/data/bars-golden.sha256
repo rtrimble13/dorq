@@ -1,7 +1,8 @@
-# The bars output on dorq-synth seed 1 (tests/bars_golden.cmake), on Linux, GCC 13
+# The bars output on dorq-synth seed 1 (tests/bars_golden.cmake), its numbers
+# rounded to 10 significant digits since 0.23.0, on Linux, GCC 13
 # and Clang 18 alike. A change meant to move bars output updates these and says so
 # in its pull request. Last moved by DE-17 (DQ107 and DQ701 to DQ704 held at 0.85,
 # warn, without a map of their own; DQ401's volatility term and DQ501's volume clock
 # move p_error; DQ205 shows its trading density; no report added or lost).
-jsonl b9b27fa5e692f19634b4b706c87952b40b9fe0a4b1f028a203bcadbcea5682f2
+jsonl 03b29838465c21bfea1d2b9f19cc5f43400dba822a7c2862d08c4120689ee3a7
 text 4c2765031d33335292e6fc27f6c2bb88b967dc8ced01d2bf7293be72d90dc4c4
