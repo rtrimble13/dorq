@@ -1,4 +1,5 @@
 #include <string>
+#include <vector>
 
 #include <doctest/doctest.h>
 
@@ -159,6 +160,9 @@ outage_start = 0.001
 trade_size = 100
 frequency = "daily"
 cohort_min_series = 5
+cohort_by = ["exchange", "asset_type"]
+cohort_failure_prior = 0.02
+cohort_thin_day_sd = 0.5
 [severity]
 warn = 0.5
 [profiles.funds]
@@ -174,6 +178,9 @@ coverage = { publication_lag = 2 }
   CHECK(config.coverage.trade_size == 100.0);
   CHECK(config.coverage.frequency == dorq::Frequency::kDaily);
   CHECK(config.cohort.min_series == 5);
+  CHECK(config.cohort.by == std::vector<std::string>{"exchange", "asset_type"});
+  CHECK(config.cohort.failure_prior == 0.02);
+  CHECK(config.cohort.thin_day_sd == 0.5);
   CHECK(config.severity.warn == 0.5);
   REQUIRE(config.profiles.size() == 1);
   dorq::CoverageSettings coverage;
@@ -200,6 +207,12 @@ TEST_CASE("coverage mistakes") {
   // Cohort and report settings are global.
   CHECK(fails("[profiles.p]\ncoverage = { cohort_min_series = 4 }\n"));
   CHECK(fails("[profiles.p]\ncoverage = { report = \"session\" }\n"));
+  CHECK(fails("[profiles.p]\ncoverage = { cohort_by = [\"exchange\"] }\n"));
+  // DE-21: a group is a --meta column dorq knows; the prior and the sd in range.
+  CHECK(fails("[coverage]\ncohort_by = [\"sector\"]\n"));
+  CHECK(fails("[coverage]\ncohort_failure_prior = 0.9\n"));
+  CHECK(fails("[coverage]\ncohort_failure_prior = 0\n"));
+  CHECK(fails("[coverage]\ncohort_thin_day_sd = 3\n"));
 }
 
 TEST_CASE("a calendar file named in a config file is relative to it") {

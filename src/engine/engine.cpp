@@ -149,6 +149,61 @@ void summarize_cohorts(const Series& series, bool revisions, bool loads,
   }
 }
 
+// DE-21: the group a series' load fails with, by [coverage] cohort_by's --meta
+// fields: "exchange=XNAS,asset_type=etf"; empty for the whole input.
+std::string load_group(const SeriesMeta* meta, const std::vector<std::string>& by) {
+  std::string out;
+  for (const std::string& field : by) {
+    if (!out.empty()) {
+      out += ",";
+    }
+    out += field;
+    out += "=";
+    if (meta == nullptr) {
+      continue;
+    }
+    if (field == "exchange") {
+      out += meta->exchange;
+    } else if (field == "asset_type") {
+      out += meta->asset_type;
+    } else {
+      out += meta->peer_group;
+    }
+  }
+  return out;
+}
+
+// DE-21: the series' blocks, and each session it has no bar on with its block's
+// chance of no bar binned; with DQ301 on, its runs as DQ301 judged them.
+void summarize_misses(CoverageAnalysis& analysis, bool missing_run, CrossSummary& summary) {
+  summary.missing_run = missing_run;
+  std::size_t block = 0;
+  for (std::size_t r = 0; r < analysis.runs.size(); ++r) {
+    const MissingRun& run = analysis.runs[r];
+    if (missing_run) {
+      summary.runs.push_back({.first = run.first,
+                              .last = run.last,
+                              .sessions = run.sessions,
+                              .observed_density = static_cast<float>(run.observed_density),
+                              .density = static_cast<float>(run.density),
+                              .median_volume = static_cast<float>(run.median_volume),
+                              .density_from_volume = run.density_from_volume});
+    }
+    for (std::size_t k = 0; k < run.session_dates.size(); ++k) {
+      const Date date = run.session_dates[k];
+      while (block + 1 < analysis.blocks.size() && std::get<1>(analysis.blocks[block]) < date) {
+        ++block;
+      }
+      const double density = analysis.blocks.empty() ? 1.0 : std::get<2>(analysis.blocks[block]);
+      summary.misses.push_back({.date = date,
+                                .run = static_cast<std::uint32_t>(r),
+                                .bin = static_cast<std::uint8_t>(miss_bin(1.0 - density)),
+                                .own_p = static_cast<float>(run.session_p[k])});
+    }
+  }
+  summary.blocks = std::move(analysis.blocks);
+}
+
 double cohort_tolerance(const PriceSettings& settings, double move_sd) {
   constexpr double kMaxTolerance = 0.1;
   return std::min(kMaxTolerance, 2.0 * std::hypot(settings.ratio_tolerance, move_sd));
@@ -199,7 +254,7 @@ Engine::Engine(const Config& config, EngineOptions options, ResultSink& sink)
   context_issues_ = !context_.issues.empty() && enables(selections.front(), "DQ109");
   if (std::find(hold_for_.begin(), hold_for_.end(), true) != hold_for_.end()) {
     cross_ = std::make_unique<CrossSection>(calendar_, config.cohort, config.severity,
-                                            config.coverage, options.as_of);
+                                            config.coverage, options.as_of, config.gap_report);
   }
   if (options_.threads > 1) {
     workers_.reserve(options_.threads);
@@ -260,7 +315,9 @@ const Engine::Settings& Engine::settings_for(const Series& series) {
           info.applies != Applies::kEveryKind) {
         continue;
       }
-      if (info.code == "DQ303") {
+      if (info.code == "DQ301") {
+        slot->missing_run = true;
+      } else if (info.code == "DQ303") {
         slot->cohort = true;
       } else if (info.code == "DQ304") {
         slot->stale = true;
@@ -382,14 +439,14 @@ Engine::Processed Engine::process(Work& work) const {
     for (const PriceFinding& finding : price->findings) {
       const auto split = static_cast<std::size_t>(PriceHypothesis::kUnreportedSplit);
       // Not a move a split or a dividend on file explains (a fund family's year-end
-      // distributions look like a family splitting together), nor a newest bar
-      // whose fate is open.
+      // distributions look like a family splitting together). A newest bar whose
+      // fate is open takes part (DE-21): a family's split is clearest on its first
+      // night, and its siblings are evidence the bars after it would give.
       const double explained =
           finding.posterior.at(static_cast<std::size_t>(PriceHypothesis::kExplainedSplit)) +
           finding.posterior.at(static_cast<std::size_t>(PriceHypothesis::kExplainedDividend)) +
           finding.posterior.at(static_cast<std::size_t>(PriceHypothesis::kPendingDistribution));
-      if (finding.claimed || finding.provisional || !finding.split ||
-          !finding.considered.at(split) || explained >= 0.5 ||
+      if (finding.claimed || !finding.split || !finding.considered.at(split) || explained >= 0.5 ||
           std::fabs(std::log(finding.factor / finding.split->price_factor())) > 0.1) {
         continue;
       }
@@ -440,6 +497,10 @@ Engine::Processed Engine::process(Work& work) const {
     summary.tail_density = analysis->tail_density;
     summary.confident_ranges = std::move(analysis->confident_ranges);
     summary.confident_missing = std::move(analysis->confident_missing);
+    if (settings.cohort) {
+      summarize_misses(*analysis, settings.missing_run, summary);
+      summary.load_group = load_group(meta, config_.cohort.by);
+    }
   }
   return out;
 }

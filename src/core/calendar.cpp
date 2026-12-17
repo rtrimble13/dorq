@@ -199,6 +199,23 @@ bool Calendar::is_session(Date date) const noexcept {
   return open_[static_cast<std::size_t>(index(date))] != 0;
 }
 
+bool Calendar::is_half_day(Date date) const noexcept {
+  if (kind_ != CalendarKind::kXnys || !is_session(date)) {
+    return false;
+  }
+  const int year = date.year();
+  const int month = date.month();
+  const int day = date.day();
+  if (month == 11) {
+    return date.days() == nth_weekday(year, 11, 3, 4).days() + 1;
+  }
+  if (month == 12) {
+    return day == 24;
+  }
+  constexpr int kThursday = 3;
+  return month == 7 && day == 3 && date.weekday() <= kThursday;
+}
+
 int Calendar::sessions_between(Date from, Date to) const noexcept {
   from = std::max(from, kFirstDay);
   to = std::min(to, kLastDay);

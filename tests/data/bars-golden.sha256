@@ -1,6 +1,6 @@
 # The bars output on dorq-synth seed 1 (tests/bars_golden.cmake), on Linux, GCC 13
 # and Clang 18 alike. A change meant to move bars output updates these and says so
-# in its pull request. Last moved by DE-14 (DQ403, DQ107 and DQ705 as models; the
-# indicative quotes, real flat days and special dividends added to the universe).
-jsonl 192749b2b151617673208cee7aa7a93bbdcfca15be3948748ff09b30129d7332
+# in its pull request. Last moved by DE-21 (half days in DQ301's model: the last
+# digits of four long runs' healthy density and P(outage); the text is unchanged).
+jsonl 0e73ef97df5f060f50b40b67effc509a285034133b590847bda265d467c4384f
 text 9206f0fe9510d8fb577dea1011cc4c1a0c8fdb27b09d081aa84e305cff397e87

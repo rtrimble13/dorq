@@ -60,6 +60,21 @@ TEST_CASE("XNYS holidays and observance") {
   }
 }
 
+TEST_CASE("XNYS half days: the day after Thanksgiving, Christmas Eve, July 3") {
+  const Calendar xnys;
+  CHECK(xnys.is_half_day(d("2024-11-29")));        // Friday after Thanksgiving
+  CHECK(xnys.is_half_day(d("2024-12-24")));        // Tuesday
+  CHECK(xnys.is_half_day(d("2024-07-03")));        // Wednesday
+  CHECK(xnys.is_half_day(d("2023-07-03")));        // Monday
+  CHECK_FALSE(xnys.is_half_day(d("2026-07-03")));  // Friday: the observed holiday
+  CHECK_FALSE(xnys.is_half_day(d("2022-12-24")));  // Saturday
+  CHECK_FALSE(xnys.is_half_day(d("2024-11-28")));  // Thanksgiving itself
+  CHECK_FALSE(xnys.is_half_day(d("2024-12-23")));
+  // No half days off XNYS.
+  const Calendar weekdays(CalendarKind::kWeekdays);
+  CHECK_FALSE(weekdays.is_half_day(d("2024-12-24")));
+}
+
 TEST_CASE("weekdays and 24x7") {
   const Calendar weekdays(CalendarKind::kWeekdays);
   const Calendar all(CalendarKind::kAllDays);

@@ -239,6 +239,52 @@ recall 0.82-1.00 (the seams it misses are under ×1.15, or on a volatile day), a
 DQ306 finds the late fill and nothing else. Without them DQ205 reports nothing:
 1-3 of the 22 seams and era ends are found, all as DQ203 splits.
 
+## Feeds: a venue's partial outage and a family's split
+
+`dorq-synth feeds` writes thin funds whose vendor drops a few days for some of
+them, and a fund family that splits on the newest bar (plan item DE-21). It draws
+from its own random stream.
+
+```bash
+dorq-synth feeds --seed 1 --out /tmp/fd   # bars.csv, meta.csv, labels.csv
+dorq /tmp/fd/bars.csv --meta /tmp/fd/meta.csv --config tools/synth/feeds.toml \
+     --exit-zero --format csv --show-info > /tmp/fd/results.csv
+dorq-synth score --labels /tmp/fd/labels.csv --results /tmp/fd/results.csv \
+                 --gates tools/synth/gates-feeds.txt --verbose
+```
+
+- `bars.csv`: 500 sessions from 2023 of 40 thin funds (`FND01`-`FND40`, on
+  `XARC`, in ten families of four) and 30 liquid names (`LQS`, on `XNAS`, with
+  earnings). A fund's chance of no trade on a session, *q*, is log-uniform from
+  0.01 to 0.2; on a session at trading intensity *s* it trades with probability
+  1 − *q*^*s*.
+- `meta.csv`: `asset_type`, `peer_group` (the family) and `exchange`.
+  [feeds.toml](feeds.toml) groups loads by exchange (`cohort_by`).
+- `labels.csv`: one label per fault, and the hard negatives.
+
+| Kind | Expect | What was done |
+|---|---|---|
+| `group_load_failure` | DQ303 | two outages on `XARC`: 8 funds for 3 sessions and 5 for 2, drawn at random from the funds outside the last family |
+| `feed_gap`, `feed_gap_dense` | DQ303's `members` (DQ301 at info) | each fund an outage hit; dense when it trades on 95% of sessions or more |
+| `family_split` | DQ601, and DQ203 per member | the last family's four funds move ×0.5 on the newest bar, with no split on file |
+| `hn_half_day` | - | XNYS half days, at intensity 0.5 (DQ30) |
+| `hn_thin_day` | - | three sessions at intensity 0.6 (DQ30) |
+| `hn_earnings` | - | the liquid names' earnings days (DQ2) |
+
+[gates-feeds.txt](gates-feeds.txt) holds DQ303 at precision 1.0 and recall 0.5,
+DQ601 at 1.0, DQ203 at precision 1.0 and recall 0.75, at most 5 DQ301s at warn,
+and no report on a thin day. `ctest -R synth.feeds` runs it on seeds 1 and 2,
+generating each twice to hold the files byte for byte, and checks that a DQ303
+names at least 90% of the outages' members, 85% of the series it names being
+ones they hit. On seeds 1-6 DQ303 finds 11 of the 12 outages, with no false one;
+the one missed is a 2-session outage over 5 funds (P = 0.02), at the edge of what
+a thin day explains. Every member of the outages found is named (one fund that
+also had no bar by chance is named with them on seed 2). DQ601 finds the family
+split on every seed, with 3 or 4 of its 4 DQ203s at warn. No half day or thin day
+is reported as a DQ303. A fund's own rare gap is reported as DQ301 at warn on
+some seeds (seed 1's two sessions across 2024-12-24 among them), hence
+`hn_half_day max 1`.
+
 ## Statements
 
 `dorq-synth statements` writes a universe of financial statements, for the DQ9xx

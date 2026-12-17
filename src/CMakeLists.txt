@@ -55,6 +55,7 @@ add_library(
   io/json.cpp
   io/reader.cpp
   engine/cross_section.cpp
+  engine/load_failure.cpp
   engine/engine.cpp
   price/features.cpp
   price/model.cpp

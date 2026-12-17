@@ -286,6 +286,13 @@ struct CohortSettings {
   // DQ601: Poisson tail probability, given the day's rate of moves near the
   // ratio, at or below which unrelated series moving by it are a cohort.
   double move_max_tail = 1e-4;
+  // DQ303's latent load failure (DE-21): the groups a load fails for, by --meta
+  // field (exchange, asset_type, peer_group); none, the whole input. A group's
+  // prior probability of failing on a session, and the spread (sd of the log) of a
+  // session's trading intensity against the usual: a thin market day.
+  std::vector<std::string> by;
+  double failure_prior = 0.01;
+  double thin_day_sd = 0.3;
 };
 
 // Probability thresholds that turn p_error into a severity.

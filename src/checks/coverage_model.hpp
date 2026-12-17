@@ -44,6 +44,10 @@ struct CoverageAnalysis {
   std::vector<Date> confident_missing;
   // The density at the end of the window, for DQ304.
   double tail_density = 0.0;
+  // Every block's healthy density, (first session, last session, density): what the
+  // latent load failure (DQ303, DE-21) takes a series' chance of a missed session
+  // to be.
+  std::vector<std::tuple<Date, Date, double>> blocks;
 };
 
 [[nodiscard]] CoverageAnalysis analyze_coverage(const Series& series, const Calendar& calendar,

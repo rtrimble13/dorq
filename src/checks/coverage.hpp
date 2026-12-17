@@ -60,4 +60,20 @@ class FrequencyGap final : public Check {
 // "0.97"; ">0.99" or "<0.01" when rounding would claim certainty.
 [[nodiscard]] std::string format_probability(double p);
 
+// What DQ301 says about a run of sessions with no bar, or one session of it: the
+// run, what the series looks like nearby, and P(feed outage) `p`.
+struct MissingRunFacts {
+  Date first;  // the sessions reported
+  Date last;
+  int sessions = 1;
+  Date run_first;  // the whole run
+  Date run_last;
+  double observed_density = 0.0;
+  double density = 0.0;  // healthy
+  bool density_from_volume = false;
+  double median_volume = 0.0;
+};
+[[nodiscard]] Violation missing_run_violation(Severity severity, const MissingRunFacts& facts,
+                                              double p);
+
 }  // namespace dorq

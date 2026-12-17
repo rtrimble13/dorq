@@ -14,6 +14,7 @@
 #include "dorq/calendar.hpp"
 #include "dorq/date.hpp"
 #include "dorq/violation.hpp"
+#include "engine/load_failure.hpp"
 #include "price/model.hpp"
 
 namespace dorq {
@@ -48,6 +49,27 @@ struct BandMove {
   bool in_band = false;
 };
 
+// DE-21: a run of sessions a series has no bar on, as DQ301 judged it alone, kept
+// for the latent load failure to raise.
+struct RunNote {
+  Date first;
+  Date last;
+  std::int32_t sessions = 0;
+  float observed_density = 0.0F;
+  float density = 0.0F;
+  float median_volume = 0.0F;
+  bool density_from_volume = false;
+};
+
+// One session of a run: its date, its run, its block's chance of no bar from a
+// healthy feed (binned, engine/load_failure.hpp) and DQ301's posterior for it.
+struct MissNote {
+  Date date;
+  std::uint32_t run = 0;
+  std::uint8_t bin = 0;
+  float own_p = 0.0F;
+};
+
 // What one series contributes to the cross-sectional checks.
 struct CrossSummary {
   bool daily = false;   // only daily series take part
@@ -59,6 +81,14 @@ struct CrossSummary {
   // Sessions on which the series was expected: (first, last, nearby density).
   std::vector<std::tuple<Date, Date, double>> confident_ranges;
   std::vector<Date> confident_missing;
+  // DQ303's latent load failure (DE-21): the series' group ("exchange=XNAS", or
+  // empty for the whole input), its blocks' healthy densities, and its missed
+  // sessions and runs (DQ301 raises them when the group's load failed).
+  std::string load_group;
+  std::vector<std::tuple<Date, Date, double>> blocks;
+  bool missing_run = false;  // DQ301 is enabled for this series
+  std::vector<RunNote> runs;
+  std::vector<MissNote> misses;
   bool cohort_move = false;  // DQ601 is enabled for this series
   std::vector<PeerMove> moves;
   // DQ601's base rate: the sessions the series moved over one session, and those
@@ -84,9 +114,9 @@ struct CrossSummary {
 // are known. See doc/checks/DQ303.md and DQ304.md.
 class CrossSection {
  public:
-  CrossSection(const Calendar& calendar, const CohortSettings& cohort,
+  CrossSection(const Calendar& calendar, CohortSettings cohort,
                const SeverityThresholds& thresholds, const CoverageSettings& coverage,
-               std::optional<Date> as_of);
+               std::optional<Date> as_of, GapReport gap_report = GapReport::kRun);
 
   void add(CrossSummary summary);
 
@@ -98,6 +128,18 @@ class CrossSection {
 
   // The as-of date used: the one given, or the latest session with a bar.
   [[nodiscard]] std::optional<Date> as_of() const noexcept { return as_of_; }
+
+  // A failed load, judged (DE-21): its group, its sessions and what the model
+  // concluded.
+  struct GroupFailure {
+    std::size_t group = 0;
+    Date first;
+    Date last;
+    std::size_t span = 1;
+    FailureJudgement judgement;
+    std::vector<std::size_t> members;  // series it probably hit
+    bool reported = false;             // on a session the dense test's DQ303 reports
+  };
 
  private:
   [[nodiscard]] static std::size_t slot(Date date) noexcept;
@@ -115,6 +157,23 @@ class CrossSection {
   [[nodiscard]] std::vector<Violation> revision_cohorts(std::vector<SeriesResult>& results) const;
   // DQ306 (doc/checks/DQ306.md).
   [[nodiscard]] std::vector<Violation> load_cohorts(std::vector<SeriesResult>& results) const;
+  // DQ303's latent load failure per group and session, and the DQ301 reports it
+  // raises (DE-21). Sessions in `skip` are the dense test's cohorts already.
+  [[nodiscard]] std::vector<Violation> group_failures(std::vector<SeriesResult>& results,
+                                                      const std::vector<Date>& skip) const;
+  // Its parts: the failures per group; the DQ301 reports of one series they raise;
+  // and a failure's DQ303.
+  using FailureIndex = std::map<std::pair<std::size_t, std::int32_t>, std::size_t>;
+  [[nodiscard]] FailureModel failure_model() const;
+  void span_candidates(std::size_t g, std::size_t i, const SessionTally& tally,
+                       const std::vector<Date>& skip, std::vector<GroupFailure>& out) const;
+  [[nodiscard]] std::vector<GroupFailure> find_failures(const std::vector<Date>& skip) const;
+  void raise_member(std::size_t s, const FailureIndex& on, std::vector<GroupFailure>& failures,
+                    std::vector<SeriesResult>& results) const;
+  void raise_report(std::size_t s, const RunNote& run, std::int32_t day, double own, double p,
+                    const GroupFailure& failure, std::vector<SeriesResult>& results) const;
+  [[nodiscard]] Violation failure_violation(const GroupFailure& failure,
+                                            const std::vector<SeriesResult>& results) const;
   void sibling_evidence(std::size_t i, const std::vector<std::size_t>& members,
                         std::vector<SeriesResult>& results) const;
   [[nodiscard]] Violation cohort_violation(Date date, const std::string& ratio,
@@ -123,7 +182,19 @@ class CrossSection {
   // on the input's nearby dates, or the count beside the band that day, the larger.
   [[nodiscard]] double base_rate(Date date, const std::string& ratio) const;
 
+  GapReport gap_report_ = GapReport::kRun;
   std::vector<CrossSummary> tails_;  // per series, in order (ranges dropped)
+  // DE-21: per group, by day from `base`, its members expected (as differences:
+  // +1 on a block's first day, -1 after its last) and missing, by bin.
+  struct GroupDays {
+    std::int32_t base = 0;
+    std::vector<SessionTally> days;
+    SessionTally& at(std::int32_t day);
+  };
+  std::vector<std::string> group_names_;
+  std::map<std::string, std::size_t> group_index_;
+  std::vector<GroupDays> groups_;
+  std::vector<std::size_t> series_group_;  // per series in tails_
   // DQ601: every series' moves, with the series' index.
   std::vector<std::pair<std::size_t, PeerMove>> moves_;
   // Per day, as difference arrays: series expected, series missing, and the

@@ -2,7 +2,9 @@
 // output against the labels. See tools/synth/README.md.
 //
 //   dorq-synth provenance [--seed N] --out DIR   bars with source and load-date columns (DE-22)
-//   dorq-synth generate [--seed N] --out DIR     writes DIR/bars.csv, points.csv, labels.csv,
+//   dorq-synth feeds [--seed N] --out DIR        thin funds, a partial feed outage, a family split
+//   (DE-21) dorq-synth generate [--seed N] --out DIR     writes DIR/bars.csv, points.csv,
+//   labels.csv,
 //                                                labels.jsonl, actions.csv, meta.csv, market.csv
 //   dorq-synth statements [--seed N] --out DIR   writes DIR/statements.csv, items.csv,
 //                                                actions.csv, meta.csv, labels.csv, labels.jsonl
@@ -198,6 +200,17 @@ class Generator {
     std::ostream& labels;
   };
   void run_provenance(const ProvenanceOutputs& out);
+
+  // The feeds universe (DE-21): thin funds whose bars a healthy feed leaves out on
+  // the sessions nothing traded, a partial feed outage across some of them, and a
+  // family that splits on the last bar; half days and thin market days as hard
+  // negatives.
+  struct FeedsOutputs {
+    std::ostream& bars;
+    std::ostream& meta;
+    std::ostream& labels;
+  };
+  void run_feeds(const FeedsOutputs& out);
 
  private:
   // What one night's events in the newest-bar universe have used: a series per
@@ -1637,6 +1650,159 @@ void Generator::run_provenance(const ProvenanceOutputs& out) {
 }
 
 // ---------------------------------------------------------------------------
+// The feeds universe (DE-21)
+
+void Generator::run_feeds(const FeedsOutputs& out) {
+  constexpr int kSessions = 500;
+  constexpr std::size_t kFamily = 4;  // funds a family has
+  const std::vector<Date> dates = sessions(Date::from_ymd(2023, 1, 3), kSessions);
+  const std::size_t n = dates.size();
+  std::vector<double> market(n);
+  double variance = 0.01 * 0.01;
+  for (std::size_t t = 0; t < n; ++t) {
+    market[t] = std::sqrt(variance) * rng_.t4();
+    variance = 0.01 * 0.01 * 0.04 + 0.08 * market[t] * market[t] + 0.88 * variance;
+  }
+  // 40 thin funds on XARC in families of four, and 30 liquid names on XNAS.
+  std::vector<SeriesPlan> universe;
+  std::vector<double> no_trade;  // a fund's chance of no trade on a full session
+  for (int i = 0; i < 40; ++i) {
+    SeriesPlan plan;
+    plan.id = std::string{"FND"} + (i < 9 ? "0" : "") + std::to_string(i + 1);
+    plan.cls = Class::kFund;
+    plan.peer_group = "fam" + std::string{i / 4 < 9 ? "0" : ""} + std::to_string(i / 4 + 1);
+    plan.price = rng_.log_uniform(15, 80);
+    plan.vol = rng_.uniform(0.004, 0.009);
+    plan.volume = 1.0;  // set below, by its trades
+    plan.beta = rng_.uniform(0.3, 1.0);
+    universe.push_back(std::move(plan));
+    no_trade.push_back(rng_.log_uniform(0.01, 0.2));
+  }
+  for (int i = 0; i < 30; ++i) {
+    SeriesPlan plan;
+    plan.id = std::string{"LQS"} + (i < 9 ? "0" : "") + std::to_string(i + 1);
+    plan.cls = Class::kLiquid;
+    plan.price = rng_.log_uniform(20, 200);
+    plan.vol = rng_.uniform(0.012, 0.025);
+    plan.volume = rng_.log_uniform(5e5, 5e6);
+    plan.beta = rng_.uniform(0.6, 1.3);
+    universe.push_back(std::move(plan));
+  }
+  for (SeriesPlan& plan : universe) {
+    simulate(plan, dates, market, n);
+  }
+  // A session's trading intensity: half on a half day, 0.6 on three thin market
+  // days that are not.
+  std::vector<double> intensity(n, 1.0);
+  for (std::size_t t = 0; t < n; ++t) {
+    if (calendar_.is_half_day(dates[t])) {
+      intensity[t] = 0.5;
+      labels_.emplace_back("*", dates[t], dates[t], "hn_half_day", "", "DQ30");
+    }
+  }
+  for (int k = 0; k < 3;) {
+    const auto t = static_cast<std::size_t>(rng_.integer(60, static_cast<int>(n) - 60));
+    if (intensity[t] != 1.0) {
+      continue;
+    }
+    intensity[t] = 0.6;
+    labels_.emplace_back("*", dates[t], dates[t], "hn_thin_day", "", "DQ30");
+    ++k;
+  }
+  // A fund trades on a session with probability 1 - q^intensity (trades arrive
+  // as a Poisson stream); with no trade the feed has no bar. Volume: about a
+  // thousand shares a trade.
+  for (std::size_t i = 0; i < no_trade.size(); ++i) {
+    const double rate = -std::log(no_trade[i]);
+    for (std::size_t t = 0; t < n; ++t) {
+      Bar& bar = universe[i].bars[t];
+      bar.present = t == 0 || !rng_.chance(std::exp(-rate * intensity[t]));
+      bar.volume = std::round(1000.0 * rate * intensity[t] * std::exp(0.4 * rng_.normal()));
+    }
+  }
+  // The last family splits 2:1 on the last bar, with nothing on file: every member
+  // trades on the last two sessions.
+  const std::size_t last = n - 1;
+  const std::size_t family = universe.size() - 30 - kFamily;
+  for (std::size_t i = family; i < family + kFamily; ++i) {
+    Bar& bar = universe[i].bars[last];
+    universe[i].bars[last - 1].present = true;
+    bar.present = true;
+    bar.open = round_price(bar.open * 0.5, Class::kFund);
+    bar.high = round_price(bar.high * 0.5, Class::kFund);
+    bar.low = round_price(bar.low * 0.5, Class::kFund);
+    bar.close = round_price(bar.close * 0.5, Class::kFund);
+    bar.volume *= 2.0;
+    labels_.emplace_back(universe[i].id, dates[last], dates[last], "family_split", "DQ203", "");
+  }
+  labels_.emplace_back("*", dates[last], dates[last], "family_split", "DQ601", "");
+  // Two partial feed outages: three sessions for eight funds, two for five,
+  // outside the splitting family and clear of the hard negatives.
+  std::vector<std::size_t> funds(family);
+  for (std::size_t i = 0; i < family; ++i) {
+    funds[i] = i;
+  }
+  for (const auto& [lo, hi, length, hit] :
+       {std::tuple{150, 250, 3, 8}, std::tuple{300, 400, 2, 5}}) {
+    std::size_t start = 0;
+    for (;;) {
+      start = static_cast<std::size_t>(rng_.integer(lo, hi));
+      bool clear = true;
+      for (std::size_t t = start - 2; t < start + static_cast<std::size_t>(length) + 2; ++t) {
+        clear = clear && intensity[t] == 1.0;
+      }
+      if (clear) {
+        break;
+      }
+    }
+    const std::size_t end = start + static_cast<std::size_t>(length) - 1;
+    for (int k = 0; k < hit; ++k) {
+      const auto pick =
+          static_cast<std::size_t>(rng_.integer(k, static_cast<int>(funds.size()) - 1));
+      std::swap(funds[static_cast<std::size_t>(k)], funds[pick]);
+    }
+    std::vector<std::size_t> members(funds.begin(), funds.begin() + hit);
+    std::sort(members.begin(), members.end());
+    for (const std::size_t i : members) {
+      for (std::size_t t = start; t <= end; ++t) {
+        universe[i].bars[t].present = false;
+      }
+      universe[i].bars[end + 1].present = true;  // the feed is back
+      // DQ303 names the fund as a member, and its DQ301 is at info (scored by
+      // tests/synth_feeds_gate.cmake). One that trades on more than 95% of sessions
+      // is one the dense test counts too.
+      labels_.emplace_back(universe[i].id, dates[start], dates[end],
+                           no_trade[i] >= 0.05 ? "feed_gap" : "feed_gap_dense", "DQ301", "");
+    }
+    labels_.emplace_back("*", dates[start], dates[end], "group_load_failure", "DQ303", "");
+  }
+
+  out.bars << "series,date,open,high,low,close,volume\n";
+  for (const SeriesPlan& plan : universe) {
+    for (const Bar& bar : plan.bars) {
+      if (!bar.present) {
+        continue;
+      }
+      out.bars << plan.id << ',' << bar.date.to_string() << ',' << price_text(bar.open, plan.cls)
+               << ',' << price_text(bar.high, plan.cls) << ',' << price_text(bar.low, plan.cls)
+               << ',' << price_text(bar.close, plan.cls) << ','
+               << dorq::format_number(std::max(bar.volume, 100.0)) << '\n';
+    }
+  }
+  out.meta << "series,asset_type,peer_group,exchange\n";
+  for (const SeriesPlan& plan : universe) {
+    const bool fund = plan.cls == Class::kFund;
+    out.meta << plan.id << ',' << (fund ? "etf" : "equity") << ',' << plan.peer_group << ','
+             << (fund ? "XARC" : "XNAS") << '\n';
+  }
+  out.labels << "series,first,last,kind,expect,codes\n";
+  for (const Label& l : labels_) {
+    out.labels << l.series << ',' << l.first.to_string() << ',' << l.last.to_string() << ','
+               << l.kind << ',' << l.expect << ',' << l.codes << '\n';
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Scoring
 
 struct Result {
@@ -2043,6 +2209,7 @@ int usage() {
                "       dorq-synth verify-statements --dir DIR --config F\n"
                "       dorq-synth newest [--seed N] --out DIR\n"
                "       dorq-synth provenance [--seed N] --out DIR\n"
+               "       dorq-synth feeds [--seed N] --out DIR\n"
                "       dorq-synth score --labels F --results F [--gates F] [--verbose]\n"
                "       dorq-synth bench --copies K [--seed N] --out FILE\n";
   return 2;
@@ -2094,6 +2261,19 @@ int main(int argc, char** argv) {
       std::ofstream labels(std::filesystem::path(*out) / "labels.csv", std::ios::binary);
       Generator(seed).run_newest({end, later, labels});
       return end && later && labels ? 0 : 2;
+    }
+    if (args[1] == "feeds") {
+      const auto out = value("--out");
+      if (!out) {
+        return usage();
+      }
+      const std::uint64_t seed = std::stoull(value("--seed").value_or("1"));
+      std::filesystem::create_directories(*out);
+      std::ofstream bars(std::filesystem::path(*out) / "bars.csv", std::ios::binary);
+      std::ofstream meta(std::filesystem::path(*out) / "meta.csv", std::ios::binary);
+      std::ofstream labels(std::filesystem::path(*out) / "labels.csv", std::ios::binary);
+      Generator(seed).run_feeds({bars, meta, labels});
+      return bars && meta && labels ? 0 : 2;
     }
     if (args[1] == "provenance") {
       const auto out = value("--out");

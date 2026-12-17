@@ -33,6 +33,11 @@ The `XNYS` holidays, with NYSE's observance rules:
 | Thanksgiving | 4th Thursday of November |
 | Christmas | 25 December. Saturday moves to Friday, Sunday to Monday |
 
+Half days (an early close at 13:00) are sessions, but a healthy feed trades half
+a session on them, so DQ301 and DQ303 weigh a missing bar there as half a
+session's (DE-21): the day after Thanksgiving, 24 December, and 3 July when it
+falls Monday to Thursday. `weekdays` and `24x7` have none.
+
 Unscheduled closures are also built in:
 
 - 1994-04-27 (Nixon);

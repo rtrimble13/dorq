@@ -143,6 +143,9 @@ timestamp, read as its day.
   decimals the prices are written to.
 - **`peer_group`**: siblings in a group that move by the same split ratio on the
   same day are evidence that each split (DQ601).
+- **Load groups** (`[coverage] cohort_by`): `exchange`, `asset_type` or
+  `peer_group` split the input into groups whose loads DQ303 judges apart, thin
+  series included (doc/checks/DQ303.md, "A group's failed load").
 - **The trading life and statements** (DQ94x, statements only): a period is
   expected only while the security traded, and from the coverage floor; a security
   no longer trading is not stale. After a statements input, dorq visits each meta

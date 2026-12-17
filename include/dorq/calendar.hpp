@@ -57,6 +57,9 @@ class Calendar {
   void apply_reference(const ReferenceCalendar& reference);
 
   [[nodiscard]] bool is_session(Date date) const noexcept;
+  // A session the exchange closes early (XNYS: the day after Thanksgiving,
+  // Christmas Eve, and July 3 before a weekday Independence Day); none elsewhere.
+  [[nodiscard]] bool is_half_day(Date date) const noexcept;
   // Sessions in [from, to], inclusive; 0 when from > to.
   [[nodiscard]] int sessions_between(Date from, Date to) const noexcept;
   // The first session strictly after `date`, or nullopt past the table.
