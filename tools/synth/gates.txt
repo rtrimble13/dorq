@@ -88,6 +88,11 @@ hn_rate max 1
 hn_indicative_quote max 0
 hn_real_flat max 0
 hn_special_dividend max 1
+# DQ403's moved marks: a thin name's untraded day marked, at one price, 3 to 8
+# steps from the close before (a quote that followed the value), or down by a
+# dividend on file that went ex while the mark was carried. Neither is an error.
+hn_quote_drift max 0
+hn_dividend_mark max 0
 
 # Statements (M9). The gate runs dorq on dorq-synth's statements universe with
 # tools/synth/statements.toml and its items, actions and meta (tests/

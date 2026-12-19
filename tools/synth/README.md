@@ -95,6 +95,8 @@ which becomes a `context_gap`. A hard negative becomes a `market_fact`.
 | `hn_tick` | - | every penny and 1/16 series, all its bars |
 | `hn_thin` | - | every thin series, all its bars (DQ20x only) |
 | `hn_indicative_quote` | - | (DE-14) 4 untraded days on each thin name marked a step of its price grid from the last close (DQ403) |
+| `hn_quote_drift` | - | (0.24.0) 2 untraded days on each thin name marked, at one price, 3-8 steps of the grid from the last close: a quote that followed the value (DQ403) |
+| `hn_dividend_mark` | - | (0.24.0) 1 mark on each thin name carried through a dividend's ex-date on file, then marked down by the amount, at one price, the session after (DQ403) |
 | `hn_real_flat` | - | (DE-14) 6 days at one price on mid names under $8 whose bars nearby span six steps of their grid or fewer, on 1-1.2 times their volume (DQ107) |
 | `hn_special_dividend` | - | (DE-14) 6 dividends 12-40 times the usual that the price falls by, on a day that also moves 2-4% half the time (DQ705) |
 | `hn_rate` | - | every rate series, all its values (DQ2xx only) |
@@ -157,6 +159,12 @@ read as a slip). DQ705's gates allow that one, at precision 0.8 and recall 0.85.
 All gates hold on seeds 1-7; seed 8 misses DQ201's precision by one thin name's
 spike, as it did before. On the penny and 1/16 series it reports 0-4
 bars, where it reported over a thousand before it learned the price grid.
+
+DQ403's moved marks (0.24.0) are drawn after DE-14's, so again the rest of a
+seed's universe is as it was. On seeds 1-8, 0.23.1 reported one to three of them
+at warn and above a universe on all but seed 7, which put DQ403's precision at
+0.67-0.86; 0.24.0 reports none, and DQ403's precision and recall are 1.00. The
+gates hold on seeds 1-7, and seed 8 misses DQ201's precision as before.
 
 ## The newest bars
 

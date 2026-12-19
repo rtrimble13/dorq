@@ -339,6 +339,95 @@ TEST_CASE("DE-14: DQ403 weighs an indicative quote and the feed's habit against 
   CHECK(rare.out.empty());
 }
 
+TEST_CASE(
+    "DQ403: a thin name's mark is one price, may follow the value, and comes off by a "
+    "dividend") {
+  // A $25 income security: 600 shares a day, untraded one day in three and carried
+  // at the last close. Its traded bars have a range.
+  const auto thin_income = [] {
+    std::vector<Bar> bars = stock(400, 25.0, 0.006, 600, 31);
+    for (std::size_t i = 3; i < bars.size(); i += 3) {
+      bars[i].open = bars[i].high = bars[i].low = bars[i].close = bars[i - 1].close;
+      bars[i].volume = 0.0;
+    }
+    return bars;
+  };
+  const auto mark = [](Bar& bar, double close) {
+    bar.open = bar.high = bar.low = bar.close = close;
+    bar.volume = 0.0;
+  };
+  // A quote that followed the value: six cents from the carried close, one price.
+  std::vector<Bar> drift = thin_income();
+  mark(drift[201], drift[200].close - 0.06);
+  const Result quote =
+      run({"--isolated", "--select", "DQ403", "--format", "jsonl"}, bars_csv("Q", drift));
+  CAPTURE(quote.out);
+  CHECK(quote.out.empty());
+
+  // The same move on a bar with a range is a traded day's: its volume was lost.
+  drift[201].high = drift[201].close + 0.03;
+  drift[201].low = drift[201].close - 0.02;
+  const Result ranged =
+      run({"--isolated", "--select", "DQ403", "--format", "jsonl"}, bars_csv("Q", drift));
+  CAPTURE(ranged.out);
+  CHECK(count_matching(ranged.out, R"("code":"DQ403")") == 1);
+  CHECK(contains(ranged.out, R"("hypothesis":"lost_volume")"));
+  CHECK(contains(ranged.out, R"("one_price":false)"));
+
+  // A mark carried through a dividend's ex-date, then down by the amount. With
+  // quotes held to the last close ([price] quote_follow = 0), only --actions
+  // explains it.
+  std::vector<Bar> income = thin_income();
+  mark(income[301], income[300].close);
+  mark(income[302], income[300].close);
+  mark(income[303], income[300].close - 0.40);
+  const auto days = sessions(static_cast<int>(income.size()));
+  const TempDir dir;
+  const std::string config = (dir.path() / "dorq.toml").string();
+  const std::string actions = (dir.path() / "actions.csv").string();
+  write_file(config, "[price]\nquote_follow = 0\n");
+  write_file(actions, "series,ex_date,type,numerator,denominator,amount\nD," +
+                          days[302].to_string() + ",dividend,,,0.4\n");
+  const Result unexplained =
+      run_in(dir.path(), {"--config", config.c_str(), "--select", "DQ403", "--format", "jsonl"},
+             bars_csv("D", income));
+  CAPTURE(unexplained.out);
+  CHECK(count_matching(unexplained.out, R"("code":"DQ403")") == 1);
+  CHECK(contains(unexplained.out, days[303].to_string()));
+  const auto with_actions = [&](const std::vector<Bar>& bars) {
+    return run_in(dir.path(),
+                  {"--config", config.c_str(), "--select", "DQ403", "--format", "jsonl",
+                   "--actions", actions.c_str(), "--show-info"},
+                  bars_csv("D", bars));
+  };
+  const Result explained = with_actions(income);
+  CAPTURE(explained.out);
+  CHECK_FALSE(contains(explained.out, days[303].to_string()));
+
+  // A mark a few cents off the close less the dividend is measured from there.
+  mark(income[303], income[300].close - 0.43);
+  const Result near = with_actions(income);
+  CAPTURE(near.out);
+  CHECK_FALSE(contains(near.out, R"("severity":"warn")"));
+  CHECK_FALSE(contains(near.out, R"("severity":"error")"));
+  if (contains(near.out, days[303].to_string())) {
+    CHECK(contains(near.out, "less the dividend of 0.4 gone ex since"));
+    CHECK(contains(near.out, R"("dividend":0.4)"));
+  }
+}
+
+TEST_CASE("DQ403: a liquid name's one-price bar on zero volume is a mark, not a lost volume") {
+  std::vector<Bar> liquid = stock(400, 30.0, 0.015, 2e6, 41);
+  liquid[300].close = liquid[299].close + 0.25;
+  liquid[300].open = liquid[300].high = liquid[300].low = liquid[300].close;
+  liquid[300].volume = 0.0;
+  const Result result = run({"--isolated", "--select", "DQ403", "--format", "jsonl", "--show-info"},
+                            bars_csv("L", liquid));
+  CAPTURE(result.out);
+  CHECK_FALSE(contains(result.out, R"("severity":"warn")"));
+  CHECK_FALSE(contains(result.out, R"("severity":"error")"));
+}
+
 // ---------------------------------------------------------------------------
 // Stale values
 

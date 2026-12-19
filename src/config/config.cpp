@@ -353,6 +353,8 @@ void read_price(const toml::table& table, const std::string& where, const std::s
       patch.quote_steps = read_double(node, where, path, 0.01, 1000.0);
     } else if (key == "quote_strength") {
       patch.quote_strength = read_double(node, where, path, 0.0, 1e9);
+    } else if (key == "quote_follow") {
+      patch.quote_follow = read_double(node, where, path, 0.0, 1.0);
     } else if (key == "seam_tail_prob") {
       patch.seam_tail_prob = read_double(node, where, path, 0.0, 1.0);
     } else if (key == "source_seam_bf") {
@@ -1148,6 +1150,7 @@ PricePatch full_patch(const PriceSettings& settings) {
   full.dividend_slip = settings.priors.dividend_slip;
   full.quote_steps = settings.quote_steps;
   full.quote_strength = settings.quote_strength;
+  full.quote_follow = settings.quote_follow;
   full.seam_tail_prob = settings.seam_tail_prob;
   full.source_seam_bf = settings.source_seam_bf;
   full.source_era_bf = settings.source_era_bf;
@@ -1211,6 +1214,7 @@ void append_price_patch(std::string& out, const PricePatch& patch) {
   append_number(out, "dividend_amount_tolerance", patch.dividend_amount_tolerance);
   append_number(out, "quote_steps", patch.quote_steps);
   append_number(out, "quote_strength", patch.quote_strength);
+  append_number(out, "quote_follow", patch.quote_follow);
   append_number(out, "seam_tail_prob", patch.seam_tail_prob);
   append_number(out, "source_seam_bf", patch.source_seam_bf);
   append_number(out, "source_era_bf", patch.source_era_bf);
@@ -1569,6 +1573,7 @@ void PricePatch::apply_to(PriceSettings& settings) const {
   set(settings.priors.dividend_slip, dividend_slip);
   set(settings.quote_steps, quote_steps);
   set(settings.quote_strength, quote_strength);
+  set(settings.quote_follow, quote_follow);
   set(settings.seam_tail_prob, seam_tail_prob);
   set(settings.source_seam_bf, source_seam_bf);
   set(settings.source_era_bf, source_era_bf);
@@ -2115,6 +2120,7 @@ std::string render(const Config& config, bool all_sections) {
     };
     omit(price.quote_steps, config.price.quote_steps, defaults.quote_steps);
     omit(price.quote_strength, config.price.quote_strength, defaults.quote_strength);
+    omit(price.quote_follow, config.price.quote_follow, defaults.quote_follow);
     // DE-22's seam settings act only on an input with a source column.
     omit(price.seam_tail_prob, config.price.seam_tail_prob, defaults.seam_tail_prob);
     omit(price.source_seam_bf, config.price.source_seam_bf, defaults.source_seam_bf);
@@ -2368,6 +2374,7 @@ dividend_tolerance = 0.015    # DQ705: an ex-date close within this share of the
 dividend_amount_tolerance = 0.25  # or of the amount, of (close before - amount) corroborates it
 quote_steps = 1               # DQ403: an indicative quote moves about this many grid steps (sd)
 quote_strength = 50           # DQ403: the class rate's weight, in bars, against the series' own
+quote_follow = 0.5            # DQ403: the share of quotes that follow the value, not the last close
 seam_tail_prob = 0.05         # where the bars change source (a source column), a move's screen
 source_seam_bf = 30           # a change of source: for a segment, scale or short bad print, against a real move
 source_era_bf = 10            # and where a later seam undoes the move: for a segment or scale
