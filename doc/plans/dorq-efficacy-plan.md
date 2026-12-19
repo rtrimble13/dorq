@@ -409,6 +409,28 @@ is re-measured. The next phase starts from that evidence, not from this table.
   - **Effect on the audit: not yet measured.** The next cycles on 0.23.1 start a
     new pool; an offline preview of the ceilings alone on the judged reports is in
     the pull request.
+- **2026-12-19.** DQ403's moved marks, for 0.24.0, from the first Phase 2 cycle
+  (fafnir#267, night 2026-12-17, dorq 0.23.1): DQ403 was right on 0 of 14 judged
+  reports (fault precision 0.29) and the bulk of the precision shortfall.
+  - Replayed over the full histories of 240 thin warehouse securities (every one
+    with a zero-volume bar in December), 0.23.1 reported 19 at warn and above.
+    16 were on $25-par income securities trading about once a day; 15 were
+    one-price marks carried across a dividend's ex-date on file and marked down by
+    it, most the session after; 3 were one-price marks 6-7 steps from the close.
+  - DQ403 now measures a move from the close before, or from it less the dividends
+    that went ex since that close was set, whichever is nearer (with `--actions`);
+    lets an indicative quote follow the value, `[price] quote_follow` (0.5) of the
+    time; and weighs the bar's range: a mark is one price, a traded day is one
+    price as often as the series' traded bars are, and a bar with a range traded.
+  - Effect on the replay: 19 to 2 at warn and above, both bars with a range on zero
+    volume that 0.23.1 called quotes. On 75 more liquid names, one traded bar's
+    volume set to zero on each, recall at warn and above 62-67 of 75 before and
+    65-67 after, over four draws. Synthetic (seeds 1-8): two new hard negatives,
+    `hn_quote_drift` and `hn_dividend_mark`; 0.23.1 reports one to three a
+    universe on seven seeds, 0.24.0 none; DQ403's precision and recall 1.00.
+  - **Effect on the audit: not yet measured.** The replay is not the night's
+    sample: the 14 judged units were not available to this change. A new dorq
+    version starts a new pool.
 
 ## 5. Generality rules for this plan
 

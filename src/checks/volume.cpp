@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -294,6 +295,126 @@ std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis, s
   return out;
 }
 
+// DQ403's pieces.
+
+// Whether a bar is one price (open = high = low = close), where it has all four.
+std::optional<bool> one_price(const Series& s, std::size_t i) {
+  if (!std::isfinite(s.open[i]) || !std::isfinite(s.high[i]) || !std::isfinite(s.low[i]) ||
+      !std::isfinite(s.close[i])) {
+    return std::nullopt;
+  }
+  return s.open[i] == s.close[i] && s.high[i] == s.close[i] && s.low[i] == s.close[i];
+}
+
+// How often the series' traded bars are one price, (one-price + 1/2) / (traded +
+// 1): a lost volume's bar is a traded day's.
+double traded_one_price_share(const Series& s) {
+  double flat = 0.0;
+  double ranged = 0.0;
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    if (!std::isfinite(s.volume[i]) || s.volume[i] <= 0.0) {
+      continue;
+    }
+    if (const auto one = one_price(s, i)) {
+      (*one ? flat : ranged) += 1.0;
+    }
+  }
+  return (flat + 0.5) / (flat + ranged + 1.0);
+}
+
+// The dividends on file that went ex in [from, to].
+double dividends_between(const SeriesActions* actions, const Date& from, const Date& to) {
+  if (actions == nullptr) {
+    return 0.0;
+  }
+  const auto& dividends = actions->dividends;
+  auto d =
+      std::lower_bound(dividends.begin(), dividends.end(), from,
+                       [](const DividendAction& a, const Date& day) { return a.ex_date < day; });
+  double total = 0.0;
+  for (; d != dividends.end() && d->ex_date <= to; ++d) {
+    total += std::max(d->amount, 0.0);
+  }
+  return total;
+}
+
+// Whether a split on file in (from, to] explains a close's move by its ratio.
+bool split_explains(const SeriesActions* actions, const Date& from, const Date& to, double ratio) {
+  return actions != nullptr &&
+         std::any_of(actions->splits.begin(), actions->splits.end(), [&](const SplitAction& a) {
+           return a.ex_date > from && a.ex_date <= to &&
+                  std::fabs(std::log(ratio / a.price_factor())) < 0.05;
+         });
+}
+
+// A bar with no volume whose close moved at least half a grid step.
+struct ZeroVolumeMove {
+  std::size_t row = 0;
+  std::size_t prev = 0;
+  double grid = 0.0;
+  double from = 0.0;      // the close the move is measured from
+  double dividend = 0.0;  // the dividends taken off the close before for it
+};
+
+struct ZeroVolumeScan {
+  std::vector<ZeroVolumeMove> moves;
+  std::size_t carries = 0;  // bars with no volume that repeat the close: a mark that held
+  std::size_t with_volume = 0;
+};
+
+// The series' moves on zero volume, with their grid steps; its carry bars; and
+// how many bars carry a volume at all.
+//
+// A move is measured from the close before, or from it less the dividends that
+// went ex since that close was set (by the bar that traded or moved to it),
+// whichever is nearer: a feed that carries a mark across an ex-date and then
+// marks it down by the dividend has not seen a trade, nor lost one. A split on
+// file between the two bars explains a move by its ratio: the feed carried the
+// last close, adjusted.
+ZeroVolumeScan scan_zero_volume(const SeriesContext& context, double written) {
+  const Series& s = context.series;
+  const SeriesActions* actions = context.actions;
+  ZeroVolumeScan scan;
+  std::size_t previous = s.size();
+  std::size_t set_at = s.size();  // the bar that set the close before
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    const double c = s.close[i];
+    if (!std::isfinite(c)) {
+      continue;
+    }
+    if (std::isfinite(s.volume[i])) {
+      ++scan.with_volume;
+    }
+    const bool untraded = s.volume[i] == 0.0;
+    if (previous < s.size() && untraded && s.date[i] != s.date[previous]) {
+      const double before = s.close[previous];
+      const double tick = context.meta_tick().value_or(tick_size(s.date[i], std::fabs(c)));
+      const double grid = std::max(tick, written);
+      const double dividend =
+          set_at < s.size() ? dividends_between(actions, s.date[set_at], s.date[i]) : 0.0;
+      const double less = before - dividend;
+      const bool from_less = dividend > 0.0 && less > 0.0 &&
+                             std::fabs(c - less) < std::fabs(c - before) &&
+                             std::fabs(c - before) >= 0.5 * grid;
+      const double from = from_less ? less : before;
+      if (split_explains(actions, s.date[previous], s.date[i], c / before)) {
+        // neither a move nor a carry
+      } else if (std::fabs(c - from) >= 0.5 * grid) {
+        scan.moves.push_back({i, previous, grid, from, from_less ? dividend : 0.0});
+      } else {
+        ++scan.carries;
+      }
+    }
+    // The close is set by a bar that traded, or that moved it; a bar with no
+    // volume that repeats it carries it.
+    if (previous >= s.size() || !untraded || c != s.close[previous]) {
+      set_at = i;
+    }
+    previous = i;
+  }
+  return scan;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -465,45 +586,11 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
     }
   }
   const double written = written_grid(std::move(decimals));
-  // Bars with no volume whose close moved at least half a grid step from the
-  // close before, with that step; and how many bars carry a volume at all.
-  struct Move {
-    std::size_t row = 0;
-    std::size_t prev = 0;
-    double grid = 0.0;
-  };
-  std::vector<Move> moves;
-  std::size_t carries = 0;  // bars with no volume that repeat the close: a mark that held
-  std::size_t with_volume = 0;
-  std::size_t previous = s.size();
-  for (std::size_t i = 0; i < s.size(); ++i) {
-    const double c = s.close[i];
-    if (!std::isfinite(c)) {
-      continue;
-    }
-    if (std::isfinite(s.volume[i])) {
-      ++with_volume;
-    }
-    if (previous < s.size() && s.volume[i] == 0.0 && s.date[i] != s.date[previous]) {
-      const double tick = context.meta_tick().value_or(tick_size(s.date[i], std::fabs(c)));
-      const double grid = std::max(tick, written);
-      // A split on file between the two bars explains a move by its ratio: the
-      // feed carried the last close, adjusted.
-      const bool split =
-          context.actions != nullptr &&
-          std::any_of(context.actions->splits.begin(), context.actions->splits.end(),
-                      [&](const SplitAction& a) {
-                        return a.ex_date > s.date[previous] && a.ex_date <= s.date[i] &&
-                               std::fabs(std::log(c / s.close[previous] / a.price_factor())) < 0.05;
-                      });
-      if (std::fabs(c - s.close[previous]) >= 0.5 * grid && !split) {
-        moves.push_back({i, previous, grid});
-      } else if (!split) {
-        ++carries;
-      }
-    }
-    previous = i;
-  }
+  const double flat_share = traded_one_price_share(s);
+  const ZeroVolumeScan scan = scan_zero_volume(context, written);
+  const std::vector<ZeroVolumeMove>& moves = scan.moves;
+  const std::size_t carries = scan.carries;
+  const std::size_t with_volume = scan.with_volume;
   if (moves.empty()) {
     return;
   }
@@ -511,7 +598,8 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
   // - A lost volume: a traded bar whose volume the feed dropped. An error, of
   //   prior lost_volume per bar, whose move is an ordinary one.
   // - An indicative quote: a mark posted on a day with no trade, within about
-  //   quote_steps of the grid of the last close. Its class rate is a floor for a
+  //   quote_steps of the grid of the last close, or, quote_follow of the time,
+  //   following the value (an ordinary move). Its class rate is a floor for a
   //   series that always trades, plus the chance of a day with no trade,
   //   e^-(trades a day) at the median traded volume over [coverage] trade_size; at
   //   most a half. The series' own rate, its other bars with no volume within a
@@ -520,14 +608,15 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
   // - The feed's habit: a feed that reports no volume on some days that traded.
   //   Its moves are ordinary ones. Its rate is the series' other zero-volume moves
   //   beyond a quote's reach, shrunk to the same floor.
+  // Each also weighs the bar's range (0.24.0): see below.
   const PriceSettings& price = context.price;
   const double trades = traded.empty() ? 0.0
                                        : stats::median(std::move(traded)) /
                                              std::max(context.coverage.trade_size, 1e-9);
   const double class_rate = std::min(0.5, price.priors.indicative_quote + std::exp(-trades));
   const double reach = 2.0 * price.quote_steps;  // in grid steps
-  const auto quote_like = [&s, reach](const Move& m) {
-    return std::fabs(s.close[m.row] - s.close[m.prev]) <= reach * m.grid;
+  const auto quote_like = [&s, reach](const ZeroVolumeMove& m) {
+    return std::fabs(s.close[m.row] - m.from) <= reach * m.grid;
   };
   const auto small = static_cast<double>(carries) +
                      static_cast<double>(std::count_if(moves.begin(), moves.end(), quote_like));
@@ -552,9 +641,9 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
   }
   const double typical = returns.empty() ? 0.0 : 1.4826 * stats::median(std::move(returns));
   constexpr double kT4Scale = 0.7071067811865476;  // a Student t with 4 dof of sd 1
-  for (const Move& m : moves) {
+  for (const ZeroVolumeMove& m : moves) {
     const double c = s.close[m.row];
-    const double before = s.close[m.prev];
+    const double before = m.from;
     if (!(c > 0.0) || !(before > 0.0)) {
       continue;  // a price of zero or less is DQ102's
     }
@@ -570,10 +659,27 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
         (large - (own_small ? 0.0 : 1.0) + price.quote_strength * price.priors.indicative_quote) /
         bars;
     const double ordinary = stats::student_t_log_pdf(r, 4.0, kT4Scale * sd);
-    const double lost = std::log(price.priors.lost_volume) + ordinary;
-    const double habit = std::log(habit_rate) + ordinary;
-    const double quote = std::log(quote_rate) + log_normal_pdf(r, 0.0, price.quote_steps * step);
-    const double p = std::exp(lost - stats::log_add(lost, stats::log_add(habit, quote)));
+    double lost = std::log(price.priors.lost_volume) + ordinary;
+    double habit = std::log(habit_rate) + ordinary;
+    // A quote holds near the last close, or follows the value (a fresh bid-ask
+    // midpoint): a move of an ordinary size.
+    const double held = std::log1p(-std::min(price.quote_follow, 1.0 - 1e-12)) +
+                        log_normal_pdf(r, 0.0, price.quote_steps * step);
+    const double follows = std::log(std::max(price.quote_follow, 1e-300)) + ordinary;
+    double quote = std::log(quote_rate) + stats::log_add(held, follows);
+    // The bar's range. A mark is one price; a traded day is one price as often as
+    // the series' traded bars are. A bar with a range traded: no quote explains it.
+    const std::optional<bool> flat = one_price(s, m.row);
+    if (flat.has_value() && *flat) {
+      lost += std::log(flat_share);
+      habit += std::log(flat_share);
+    } else if (flat.has_value()) {
+      lost += std::log1p(-flat_share);
+      habit += std::log1p(-flat_share);
+      quote = -std::numeric_limits<double>::infinity();
+    }
+    const double others_weight = std::isfinite(quote) ? stats::log_add(habit, quote) : habit;
+    const double p = std::exp(lost - stats::log_add(lost, others_weight));
     const auto severity = context.thresholds.for_probability(p);
     if (!severity) {
       continue;
@@ -582,7 +688,7 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
     // The likeliest of the three, and how the message names it.
     std::string_view hypothesis = "lost_volume";
     std::string_view verdict = "a lost volume, more than an indicative quote or the feed's habit";
-    if (p < 0.5 && quote >= habit) {
+    if (p < 0.5 && std::isfinite(quote) && quote >= habit) {
       hypothesis = "indicative_quote";
       verdict = "an indicative quote more than a lost volume";
     } else if (p < 0.5) {
@@ -596,7 +702,12 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
     v.p_error = p;
     v.date = s.date[m.row];
     v.line = s.line[m.row];
-    v.message = "close " + significant(before, 6) + "→" + significant(c, 6) + " on zero volume, " +
+    const std::string from = m.dividend > 0.0
+                                 ? significant(s.close[m.prev], 6) + " less the dividend of " +
+                                       significant(m.dividend, 6) + " gone ex since, " +
+                                       significant(before, 6)
+                                 : significant(before, 6);
+    v.message = "close " + from + "→" + significant(c, 6) + " on zero volume, " +
                 significant(steps, 3) + (significant(steps, 3) == "1" ? " step" : " steps") +
                 " of the " + format_number(m.grid) + " grid where an ordinary move is " +
                 significant(sd * 100.0, 2) + "%: " + std::string{verdict} +
@@ -605,7 +716,7 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
                 " other such bars of " + with_commas(static_cast<long long>(with_volume)) +
                 "; P(error) = " + format_probability(p);
     v.detail = {{"close", c},
-                {"previous_close", before},
+                {"previous_close", s.close[m.prev]},
                 {"other_zero_volume_moves", static_cast<std::int64_t>(others)},
                 {"grid_steps", steps},
                 {"move_sd", sd},
@@ -613,6 +724,13 @@ void MoveOnZeroVolume::run(const SeriesContext& context, std::vector<Violation>&
                 {"quote_rate", quote_rate},
                 {"habit_rate", habit_rate},
                 {"hypothesis", std::string{hypothesis}}};
+    if (flat.has_value()) {
+      v.detail.push_back({"one_price", *flat});
+      v.detail.push_back({"traded_one_price_share", flat_share});
+    }
+    if (m.dividend > 0.0) {
+      v.detail.push_back({"dividend", m.dividend});
+    }
     SuggestedAction action;
     action.kind = "refetch_bar";
     action.fields = {{"date", s.date[m.row].to_string()}, {"field", std::string{"volume"}}};

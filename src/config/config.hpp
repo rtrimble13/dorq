@@ -208,9 +208,12 @@ struct PriceSettings {
   double dividend_amount_tolerance = 0.25;
   // DQ403 (DE-14): an indicative quote's mark lands within about this many steps of
   // the price grid of the last close (a normal sd); and the class rate of such
-  // marks weighs this many bars against the series' own.
+  // marks weighs this many bars against the series' own. quote_follow is the share
+  // of quotes that follow the value instead (a fresh bid-ask midpoint, whose move
+  // is an ordinary one).
   double quote_steps = 1.0;
   double quote_strength = 50.0;
+  double quote_follow = 0.5;
   // Where the bars change source (DE-22, a `source` column): a move is a candidate
   // at this two-sided tail probability, and the change is a Bayes factor of
   // source_seam_bf for another source's history or a scale (and for a bad print when
@@ -250,6 +253,7 @@ struct PricePatch {
   std::optional<double> dividend_amount_tolerance;
   std::optional<double> quote_steps;
   std::optional<double> quote_strength;
+  std::optional<double> quote_follow;
   std::optional<double> seam_tail_prob;
   std::optional<double> source_seam_bf;
   std::optional<double> source_era_bf;

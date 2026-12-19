@@ -260,6 +260,7 @@ class Generator {
   void inject_indicative_quotes(Pool& thin);
   void inject_real_flats(Pool& mid);
   void inject_dividend_cases(Pool& liquid);
+  void inject_moved_marks(std::vector<SeriesPlan>& universe);
   void splits_on_file(Pool& tradable, Pool& thin);
   void wrong_splits(Pool& tradable);
   void dividends(Pool& liquid);
@@ -992,6 +993,60 @@ void Generator::inject_indicative_quotes(Pool& thin) {
   }
 }
 
+// DQ403's moved marks, drawn after every other case so the rest of a seed's
+// universe is as it was. Hard negatives, each on a thin name's untraded day and one
+// price: a quote that followed the value, 3 to 8 steps of the grid from the close
+// before (two a name); and a mark carried across a dividend's ex-date on file, then
+// marked down by the amount the session after (one a name).
+void Generator::inject_moved_marks(std::vector<SeriesPlan>& universe) {
+  const auto carry = [](const SeriesPlan& plan, std::size_t t) {
+    const Bar& bar = plan.bars[t];
+    const Bar& before = plan.bars[t - 1];
+    return bar.present && before.present && bar.volume == 0.0 && bar.close == before.close;
+  };
+  for (SeriesPlan& plan : universe) {
+    if (plan.cls != Class::kThin) {
+      continue;
+    }
+    for (int done = 0, tries = 0; done < 2 && tries < 400; ++tries) {
+      const std::size_t t = pick_bar(plan, 60);
+      if (!carry(plan, t)) {
+        continue;
+      }
+      const double before = plan.bars[t - 1].close;
+      const double step = grid_of(before, plan.cls);
+      const double moved = round_price(
+          before + (rng_.chance(0.5) ? 1.0 : -1.0) * std::round(rng_.uniform(3.0, 8.0)) * step,
+          plan.cls);
+      if (8.0 * step > 0.03 * before || !reserve(plan.id, t, t)) {
+        continue;  // more than an ordinary move on this name
+      }
+      Bar& bar = plan.bars[t];
+      bar.open = bar.high = bar.low = bar.close = moved;
+      labels_.emplace_back(plan.id, bar.date, bar.date, "hn_quote_drift", "", "DQ403");
+      ++done;
+    }
+    for (int done = 0, tries = 0; done < 1 && tries < 400; ++tries) {
+      const std::size_t t = pick_bar(plan, 60);
+      if (!carry(plan, t) || !carry(plan, t - 1)) {
+        continue;
+      }
+      const double before = plan.bars[t - 1].close;
+      const double step = grid_of(before, plan.cls);
+      const double amount = round_to(before * rng_.uniform(0.005, 0.02), step);
+      if (amount < 3.0 * step || !reserve(plan.id, t - 1, t)) {
+        continue;
+      }
+      actions_.push_back(Action{
+          .series = plan.id, .ex_date = plan.bars[t - 1].date, .split = false, .amount = amount});
+      Bar& bar = plan.bars[t];
+      bar.open = bar.high = bar.low = bar.close = round_price(before - amount, plan.cls);
+      labels_.emplace_back(plan.id, bar.date, bar.date, "hn_dividend_mark", "", "DQ403");
+      ++done;
+    }
+  }
+}
+
 void Generator::inject_real_flats(Pool& mid) {
   // Real flat days: on mid names under $8 whose bars nearby span six steps of the
   // grid or fewer, one price all day on about their volume. A typical day there
@@ -1217,6 +1272,7 @@ void Generator::run(const Outputs& out) {
   }
   inject_actions(universe);
   inject_de14(universe);
+  inject_moved_marks(universe);
 
   std::ostream& bars = out.bars;
   if (prefix_.empty()) {
