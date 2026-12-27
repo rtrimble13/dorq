@@ -1,10 +1,12 @@
 # Plan: dorq efficacy (DE)
 
-- Status: **in progress**. Accepted 2026-11-23. Phase 0's and Phase 1's dorq items
-  so far (DE-01, DE-02, DE-11 to DE-14) are released in 0.16.0 to 0.18.0 (0.15.0 was
-  never published, §4.1). The caller's Phase 1 audit closed on 2026-12-16
-  (fafnir#267). DE-17 ([#66](https://github.com/rtrimble13/dorq/issues/66)) is the
-  last precision item; Phase 2 follows it. Tracked in
+- Status (2026-12-27): **in progress**. Accepted 2026-11-23. The dorq items of Phases 0,
+  1 and 2 are built and released, in 0.16.0 to 0.23.0 (0.15.0 was never published,
+  §4.1). The caller's Phase 1 audit closed on 2026-12-16 (fafnir#267), and its Phase 2
+  audit is under way: the first cycle led to DQ403's rework for thin names (0.24.0,
+  [#78](https://github.com/rtrimble13/dorq/pull/78)). DE-17
+  ([#66](https://github.com/rtrimble13/dorq/issues/66)) stays open until the audit
+  measures it. Phase 3 has not started. Tracked in
   [#40](https://github.com/rtrimble13/dorq/issues/40). The caller's side, in `rtrimble13/fafnir`, is
   `doc/plans/dorq-efficacy.md` there, tracked in fafnir#267.
 - Builds on: the [development plan](dorq-development-plan.md) and the
@@ -163,10 +165,10 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | | [DE-12](https://github.com/rtrimble13/dorq/issues/44) | One condition, one report: fold versions with the same gap or value, identities broken by one field, and basic and diluted counts. Record keys change; a minor version | M | merged: [#65](https://github.com/rtrimble13/dorq/pull/65), released in 0.18.0 (§4.1) |
 | | [DE-13](https://github.com/rtrimble13/dorq/issues/45) | Provisional means pending: with the evidence after a bar missing, report at info unless the posterior without those terms reaches the error band and an independent term agrees (OHLC inconsistency, zero volume on a liquid series, an implausible level, peers). `kBlockDecay` and `revert_max_bars` become calibratable | M | merged: [#59](https://github.com/rtrimble13/dorq/pull/59), released in 0.16.0 (§4.1) |
 | | [DE-14](https://github.com/rtrimble13/dorq/issues/46) | DQ403, DQ107 and DQ705 become models (pooled rates across class, move size against the grid, an indicative-quote hypothesis) or default to info; their priors move to config | M | merged: [#61](https://github.com/rtrimble13/dorq/pull/61), released in 0.16.0 (§4.1) |
-| | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars calibrated p_error, from the Phase 1 audit: a structural verdict (DQ107, DQ701-DQ704) holds below certainty until its code has a map (`[calibration.ceiling]`); a bars code's own map (`[calibration.codes]`, fitted by `calibrate`); DQ501 on the volume clock; DQ401 weighs whether the moves follow the volume; DQ205 weighs how often the series trades; DQ703 and DQ705 read a distribution on the split's ex-date | M | 🔄 on branch `claude/de-17-bars-calibration`, for 0.23.0 (§4.1) |
-| 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | 🔄 on branch `claude/de-21-cross-evidence`, for 0.22.0 (§4.1) |
-| | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | 🔄 on branch `claude/de-22-source-load`, for 0.19.0 (§4.1) |
-| | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | 🔄 on branch `claude/de-23-dq916-partial`, for 0.21.0 (§4.1) |
+| | [DE-17](https://github.com/rtrimble13/dorq/issues/66) | Bars calibrated p_error, from the Phase 1 audit: a structural verdict (DQ107, DQ701-DQ704) holds below certainty until its code has a map (`[calibration.ceiling]`); a bars code's own map (`[calibration.codes]`, fitted by `calibrate`); DQ501 on the volume clock; DQ401 weighs whether the moves follow the volume; DQ205 weighs how often the series trades; DQ703 and DQ705 read a distribution on the split's ex-date | M | merged: [#76](https://github.com/rtrimble13/dorq/pull/76), released in 0.23.0 (§4.1) |
+| 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | merged: [#69](https://github.com/rtrimble13/dorq/pull/69), released in 0.22.0 (§4.1) |
+| | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | merged: [#68](https://github.com/rtrimble13/dorq/pull/68), released in 0.19.0 (§4.1) |
+| | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | merged: [#70](https://github.com/rtrimble13/dorq/pull/70), released in 0.21.0 (§4.1) |
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
 | | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | ⬜ |
