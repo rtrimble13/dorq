@@ -2,8 +2,9 @@
 
 - Status: **accepted** (2026-10-05). The defaults in §10 are confirmed, and Q9 is answered. M0 is done
   (PR #1), M1 is done (PR #2), M2 is done (PR #3), M3 is done (PR #4), M4 is done (PR #5), M5 is
-  done (PR #7), M6 is done (PR #8), and M7's code is implemented and awaiting merge in both
-  repositories; its labelling pass, calibration and shadow period are operational work to follow.
+  done (PR #7), M6 is done (PR #8), and M7's code is merged in both repositories
+  (PR #9, PR #13; [fafnir#138](https://github.com/rtrimble13/fafnir/pull/138), October 2026); its calibration on
+  fafnir's labels and its shadow period are open.
   M9 (fundamentals) is accepted: [dorq-fundamentals-plan.md](dorq-fundamentals-plan.md).
   The efficacy plan (2026-11-23) sets the bar for replacing a caller's checks more strictly than
   §8 and lists the work to meet it: [dorq-efficacy-plan.md](dorq-efficacy-plan.md).
@@ -926,14 +927,14 @@ at precision 1.0. The real test is M7's fit on fafnir's labels (DR-0704).
 ### M7: fafnir integration (fafnir v-next, see §7)
 | ID | Repo | Item | Size | Status |
 |---|---|---|---|---|
-| DR-0701 | fafnir | `fafnir dq export-labels`, then the one-time labelling pass (operator plus agent) | M | 🔄 command awaiting merge; the labelling pass follows on the host |
-| DR-0702 | fafnir | `dq/dorq.py`: export, run, temp-table ingest with the open and accepted guards; `fafnirrc` keys | L | 🔄 awaiting merge |
-| DR-0703 | fafnir | `--engine`/`--shadow`, `fafnir dq compare` | M | 🔄 awaiting merge |
-| DR-0704 | dorq | Calibrate on the fafnir labels and ship `priors/fafnir.toml` | S | 🔄 `priors/fafnir.toml` awaiting merge; the fit needs the labelling pass |
-| DR-0705 | fafnir | Recheck by rerun-and-negate for the `dorq_*` checks; tests | M | 🔄 awaiting merge |
-| DR-0706 | fafnir | Skill and playbook updates, tiers, `NEVER_AUTO_RESOLVE`, the test pinning the two | M | 🔄 awaiting merge |
+| DR-0701 | fafnir | `fafnir dq export-labels`, then the one-time labelling pass (operator plus agent) | M | 🔄 command merged ([fafnir#138](https://github.com/rtrimble13/fafnir/pull/138), 2026-10-08); the labelling pass follows on the host |
+| DR-0702 | fafnir | `dq/dorq.py`: export, run, temp-table ingest with the open and accepted guards; `fafnirrc` keys | L | ✅ [fafnir#138](https://github.com/rtrimble13/fafnir/pull/138) |
+| DR-0703 | fafnir | `--engine`/`--shadow`, `fafnir dq compare` | M | ✅ [fafnir#138](https://github.com/rtrimble13/fafnir/pull/138) |
+| DR-0704 | dorq | Calibrate on the fafnir labels and ship `priors/fafnir.toml` | S | 🔄 `priors/fafnir.toml` shipped (PR #9, v0.7.0), its priors still dorq's defaults; the fit needs the labelling pass |
+| DR-0705 | fafnir | Recheck by rerun-and-negate for the `dorq_*` checks; tests | M | ✅ [fafnir#138](https://github.com/rtrimble13/fafnir/pull/138) |
+| DR-0706 | fafnir | Skill and playbook updates, tiers, `NEVER_AUTO_RESOLVE`, the test pinning the two | M | ✅ [fafnir#138](https://github.com/rtrimble13/fafnir/pull/138) |
 | DR-0707 | fafnir | Shadow period (≥ 20 sessions), a go/no-go against §8, cutover, retiring the SQL checks | M | 🔄 first shadow night run (as of 2026-10-09); DQ107 on one-lot series fixed in v0.8.1; dividends and splits on file, pinned series in v0.9.0; three labelled nights judged (0.378 strict precision at warn), fixed in v0.10.0 (DR-0708); the 20-session clock restarts with it |
-| DR-0708 | dorq | Precision fixes from the labelled shadow nights: real moves, split rows, dividends, thin series, cohorts' base rate, `--since` and keys, `--restore-actions`, label fields and dorq-eval (v0.10.0) | L | 🔄 awaiting merge |
+| DR-0708 | dorq | Precision fixes from the labelled shadow nights: real moves, split rows, dividends, thin series, cohorts' base rate, `--since` and keys, `--restore-actions`, label fields and dorq-eval (v0.10.0) | L | ✅ PR #13 |
 
 **As built** (fafnir's doc/dorq.md and ADR 0013 are the references; dorq v0.7.0):
 
