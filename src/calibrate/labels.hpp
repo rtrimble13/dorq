@@ -100,6 +100,17 @@ struct FitLabels {
 [[nodiscard]] FitLabels fit_labels(const std::vector<Label>& labels,
                                    const CalibrationSettings& settings);
 
+// Whether a fault label names `code`: its `expect` is empty, or lists it.
+[[nodiscard]] bool label_names(const Label& label, std::string_view code);
+
+// Whether a label is about statements: it names a statement, a period type, a version
+// or an item, or a DQ9xx code.
+[[nodiscard]] bool is_statements_label(const Label& label);
+
+// Whether a fit holds a series out, with `share` of them held out: by a hash of its id,
+// so the same series are for the same share on every run.
+[[nodiscard]] bool is_held_out(std::string_view series, double share) noexcept;
+
 // Rebuilds series as they stood before repairs: each restore row replaces the
 // series' row on its date (or is added), and the labels' `remove` dates are
 // dropped. Rows keep their date order.

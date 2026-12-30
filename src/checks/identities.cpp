@@ -47,47 +47,19 @@ constexpr std::array<std::string_view, 4> kGapNames{"structural", "version_error
 // exp(-3), exp(-1.05) and exp(-1.05)), which `dorq calibrate` fits. They hold for
 // a series that breaks at [statements] break_rate; the series' own rate scales the
 // filing facts (break_odds).
-constexpr double kPersistent = 4.0;      // the gap is the neighbouring periods' gap
-constexpr double kNotPersistent = -2.0;  // ... it is not
-// The identity fails in every neighbouring period too, by another amount: "a gap in
-// every period is the company's structure" (fafnir's playbook), as a SPAC's
-// temporary equity is, or minority interest before 2010.
-constexpr double kNeighboursBreak = 3.0;
-constexpr double kExplained = 3.0;  // an explained_by item is reported in the period
-constexpr double kMatch = 4.0;      // the gap is a term, twice one, or one at a power of ten
-// DE-11: positive evidence against the series' own process. A field error leaves
-// a term's pattern about half the time; the process does by chance in a share of
-// its breaks the series' others show, shrunk toward kChanceMatch. So a match is
-// log(kMatchPower / that share): about kMatch where the series' breaks match
-// nothing, and weak where they often match some term.
-constexpr double kMatchPower = 0.5;
-constexpr double kChanceMatch = 0.02;  // at most log(0.5 / 0.02) = 3.2
-// A stored value can be wrong in no pattern of a term: no match weighs a field
-// error down only this much (DE-11; before, by 4, when an unexplained gap was an
-// error).
-constexpr double kNoMatchError = -1.0;
-// The next or the last period's gap cancels this one, within this share of it: a
-// value in the wrong period, which cancels nearly always. The process's breaks
-// cancel by chance in a share its others show, shrunk toward kChanceCancel.
-constexpr double kCancelWindow = 0.02;
-constexpr double kCancelPower = 0.9;
-constexpr double kChanceCancel = 0.01;  // at most log(0.9 / 0.01) = 4.5
-constexpr double kCancel = 6.0;
-// The gap sits among the series' other gaps, as a share of the scale, or apart.
-constexpr double kGapFits = 2.0;
-constexpr double kGapApart = -1.0;
-constexpr double kGapSpread = 2.5;   // within this many robust spreads
-constexpr double kOtherHolds = 6.0;  // another version holds, with the same total
-constexpr double kNoOtherHolds = -4.0;
+//
+// The evidence's weights are [statements.model.identities]' (config/model.hpp). DE-11:
+// positive evidence is weighed against the series' own process. A field error leaves a
+// term's pattern about half the time; the process does by chance in a share of its
+// breaks the series' others show, shrunk toward chance_match. So a match is
+// log(match_power / that share): at most log(0.5 / 0.02) = 3.2 where the series'
+// breaks match nothing, and weak where they often match some term. A gap the next or
+// the last period's cancels, a value in the wrong period, is weighed likewise.
 
 // The multiples of a stored term that a gap names it by: the term (dropped or
 // counted twice), twice the term (its sign), and the term in thousands or millions
 // where units were meant (10^k - 1), or the other way (1 - 10^-k).
 constexpr std::array<double, 6> kMultiples{1.0, 2.0, 999.0, 999999.0, 0.999, 0.999999};
-// A field error's gap is the term to rounding: it must match within this share of
-// the identity's tolerance, so that a gap near some multiple of an unrelated term
-// is not taken for it.
-constexpr double kMatchShare = 0.05;
 
 // An identity's terms as the series holds them: gap = sum of sign x value.
 struct Terms {
@@ -285,7 +257,7 @@ Pattern pattern(double m, double c, double x) {
 // the neighbouring periods better than it does now. For a term dropped from the
 // total, or counted twice, the gap is the term itself, of either sign.
 std::optional<Match> field_match(const Terms& terms, const Judged& j, std::size_t i, double excess,
-                                 const std::vector<std::size_t>& neighbours) {
+                                 const std::vector<std::size_t>& neighbours, double share) {
   std::optional<Match> best;
   for (std::size_t k = 0; k < terms.columns.size(); ++k) {
     const std::vector<double>& column = *terms.columns[k];
@@ -325,7 +297,7 @@ std::optional<Match> field_match(const Terms& terms, const Judged& j, std::size_
         return std::pair{a.multiple == 1.0 && !terms.left[a.term], a.error};
       };
       const Match candidate{k, m, error};
-      if (error <= kMatchShare * j.tolerance && fits && (!best || rank(candidate) < rank(*best))) {
+      if (error <= share * j.tolerance && fits && (!best || rank(candidate) < rank(*best))) {
         best = candidate;
       }
     }
@@ -370,29 +342,27 @@ struct GapEvidence {
   std::optional<bool> gap_fits;  // among the series' other gaps; none with fewer than 3
   double usual_share = 0.0;      // their median share
   std::string_view cancels;      // "last" or "next": that period's gap cancels this one
-  double match_bf = kMatch;      // the log Bayes factors of a match and a cancelling pair,
-  double cancel_bf = kCancel;    // against how often the series' other breaks show them
+  double match_bf = 0.0;         // the log Bayes factors of a match and a cancelling pair,
+  double cancel_bf = 0.0;        // against how often the series' other breaks show them
 };
 
 // What positive evidence says against the series' own process (DE-11): seen by
 // chance in `seen` of the series' `breaks` other breaks, shrunk toward `chance` by
-// kChanceStrength breaks of it; under an error with probability `power`. At most
+// `strength` breaks of it; under an error with probability `power`. At most
 // `cap`, and never evidence against an error. The shrinkage is strong because the
 // other breaks include the series' real errors, whose evidence is no chance: two
 // errors in a clean series must not each discount the other much.
-constexpr double kChanceStrength = 20.0;
 
 double chance_evidence(std::size_t seen, std::size_t breaks, double chance, double power,
-                       double cap) {
-  const double strength = kChanceStrength;
+                       double cap, double strength) {
   const double n = static_cast<double>(breaks) + strength;
   const double p = n > 0.0 ? (static_cast<double>(seen) + strength * chance) / n : chance;
   return std::clamp(std::log(power / std::max(p, 1e-9)), 0.0, cap);
 }
 
 // Whether two gaps cancel: off by as much the other way, within the window.
-bool cancel(double a, double b) {
-  return a * b < 0.0 && std::fabs(a + b) <= kCancelWindow * std::max(std::fabs(a), std::fabs(b));
+bool cancel(double a, double b, double window) {
+  return a * b < 0.0 && std::fabs(a + b) <= window * std::max(std::fabs(a), std::fabs(b));
 }
 
 GapEvidence gather(const Series& s, const Terms& terms, const std::vector<Judged>& judged,
@@ -476,14 +446,15 @@ GapEvidence gather(const Series& s, const Terms& terms, const std::vector<Judged
     const auto [center, spread] = center_spread(shares);
     const double width = std::max({spread, 0.1 * std::fabs(center), settings.identity_share});
     e.usual_share = center;
-    e.gap_fits = std::fabs(e.share - center) <= kGapSpread * width;
+    e.gap_fits = std::fabs(e.share - center) <= settings.model.identities.gap_spread * width;
   }
   if (!e.persistent) {
-    e.match = field_match(terms, j, i, excess, neighbours);
+    e.match = field_match(terms, j, i, excess, neighbours, settings.model.identities.match_share);
     // A cancelling pair: the period before, or the one after, off by as much the
     // other way. A value booked in the wrong one of two periods.
     const auto cancels = [&](std::size_t r) {
-      return judged[r].broken() && cancel(j.gap, judged[r].gap);
+      return judged[r].broken() &&
+             cancel(j.gap, judged[r].gap, settings.model.identities.cancel_window);
     };
     const auto at = std::lower_bound(line.begin(), line.end(), s.date[i],
                                      [&s](std::size_t r, Date d) { return s.date[r] < d; });
@@ -500,7 +471,9 @@ GapEvidence gather(const Series& s, const Terms& terms, const std::vector<Judged
   return e;
 }
 
-std::array<double, 4> posterior(const GapEvidence& e, const StatementPriors& priors) {
+std::array<double, 4> posterior(const GapEvidence& e, const StatementSettings& settings) {
+  const StatementPriors& priors = settings.priors;
+  const IdentityModel& model = settings.model.identities;
   // The configured prior weights ([statements.priors] identity_*), on the log scale.
   std::array<double, 4> score{
       std::log(priors.identity_structural), std::log(priors.identity_version_error),
@@ -510,29 +483,29 @@ std::array<double, 4> posterior(const GapEvidence& e, const StatementPriors& pri
   // gaps do not account for this one (DE-11): an irregular process's gaps are its
   // structure too.
   if (e.persistent) {
-    at(Gap::kStructural) += kPersistent;
+    at(Gap::kStructural) += model.persistent;
   } else if (!e.gap_fits.value_or(false)) {
-    at(Gap::kStructural) += kNotPersistent;
+    at(Gap::kStructural) += model.not_persistent;
   }
   if (e.neighbours_break) {
-    at(Gap::kStructural) += kNeighboursBreak;
+    at(Gap::kStructural) += model.neighbours_break;
     at(Gap::kUnexplained) -= 1.0;
   }
   if (e.explained != nullptr) {
-    at(Gap::kStructural) += kExplained;
-    at(Gap::kUnexplained) -= kExplained;
+    at(Gap::kStructural) += model.explained;
+    at(Gap::kUnexplained) -= model.explained;
   }
-  at(Gap::kVersionError) += e.other_holds ? kOtherHolds : kNoOtherHolds;
-  at(Gap::kFieldError) += e.match ? e.match_bf : kNoMatchError;
+  at(Gap::kVersionError) += e.other_holds ? model.other_holds : model.no_other_holds;
+  at(Gap::kFieldError) += e.match ? e.match_bf : model.no_match;
   if (!e.cancels.empty()) {
     at(Gap::kFieldError) += e.cancel_bf;
   }
   if (e.persistent) {
-    at(Gap::kFieldError) -= kPersistent;
-    at(Gap::kUnexplained) -= kPersistent;
+    at(Gap::kFieldError) -= model.persistent;
+    at(Gap::kUnexplained) -= model.persistent;
   }
   if (e.gap_fits) {
-    at(Gap::kStructural) += *e.gap_fits ? kGapFits : kGapApart;
+    at(Gap::kStructural) += *e.gap_fits ? model.gap_fits : model.gap_apart;
   }
   // The filing facts come at the series' own rate: a break where the series has
   // been clean is evidence of an error, one where it often breaks is not.
@@ -603,10 +576,11 @@ struct GapReport {
 
 GapReport report_gap(const CheckInfo& info, const SeriesContext& context, const Terms& terms,
                      const Judged& j, const GapEvidence& e, std::size_t i) {
+  const IdentityModel& model = context.statement_config().model.identities;
   const Series& s = context.series;
   const StatementSettings& settings = context.statement_config();
   const PeriodType type = s.statements.period_type[i];
-  const std::array<double, 4> p = posterior(e, settings.priors);
+  const std::array<double, 4> p = posterior(e, settings);
   const auto best = static_cast<Gap>(std::max_element(p.begin(), p.end()) - p.begin());
   const auto prob = [&p](Gap g) { return p.at(static_cast<std::size_t>(g)); };
   // A data error is a stored value that differs from its source: a field error or
@@ -653,28 +627,29 @@ GapReport report_gap(const CheckInfo& info, const SeriesContext& context, const 
     v.hypotheses.push_back({kGapNames.at(h), p.at(h)});
   }
   v.evidence.push_back(
-      {"persistent", e.persistent, e.persistent ? kPersistent : kNotPersistent,
+      {"persistent", e.persistent, e.persistent ? model.persistent : model.not_persistent,
        e.neighbours >= 2 ? "the neighbouring periods' gap" : "too few neighbours"});
   if (e.neighbours_break) {
     v.evidence.push_back(
-        {"neighbours_break", true, kNeighboursBreak, "every neighbouring period fails"});
+        {"neighbours_break", true, model.neighbours_break, "every neighbouring period fails"});
   }
   if (e.explained != nullptr) {
-    v.evidence.push_back({"explained_by", *e.explained, kExplained, ""});
+    v.evidence.push_back({"explained_by", *e.explained, model.explained, ""});
   }
   v.evidence.push_back({"field_match", e.match ? *terms.names[e.match->term] : std::string{},
-                        e.match ? e.match_bf : kNoMatchError, ""});
+                        e.match ? e.match_bf : model.no_match, ""});
   if (!e.cancels.empty()) {
     v.evidence.push_back(
         {"cancelling", std::string{e.cancels}, e.cancel_bf, "that period's gap cancels this one"});
   }
-  v.evidence.push_back(
-      {"other_version_holds", e.other_holds, e.other_holds ? kOtherHolds : kNoOtherHolds, ""});
+  v.evidence.push_back({"other_version_holds", e.other_holds,
+                        e.other_holds ? model.other_holds : model.no_other_holds, ""});
   v.evidence.push_back({"break_rate", e.rate.rate, e.rate.log_odds,
                         "breaks in " + history_text(e.rate, type) + ", against the rate " +
                             format_number(settings.break_rate)});
   if (e.gap_fits) {
-    v.evidence.push_back({"gap_fits_series", *e.gap_fits, *e.gap_fits ? kGapFits : kGapApart,
+    v.evidence.push_back({"gap_fits_series", *e.gap_fits,
+                          *e.gap_fits ? model.gap_fits : model.gap_apart,
                           "the series' other gaps, as a share of the largest term"});
   }
   return GapReport{std::move(v), i, 0, j.gap, j.tolerance, std::move(why)};
@@ -784,6 +759,7 @@ std::vector<std::size_t> line_with(const Series& s, const std::vector<Judged>& j
 
 IdentityReports judge_identity(const CheckInfo& info, const SeriesContext& context,
                                const Terms& terms, std::size_t identity) {
+  const IdentityModel& model = context.statement_config().model.identities;
   IdentityReports out;
   const Series& s = context.series;
   const StatementRows& st = s.statements;
@@ -830,8 +806,10 @@ IdentityReports judge_identity(const CheckInfo& info, const SeriesContext& conte
         cancelled += static_cast<std::size_t>(!evidence[r]->cancels.empty());
       }
     }
-    e.match_bf = chance_evidence(matched, others, kChanceMatch, kMatchPower, kMatch);
-    e.cancel_bf = chance_evidence(cancelled, others, kChanceCancel, kCancelPower, kCancel);
+    e.match_bf = chance_evidence(matched, others, model.chance_match, model.match_power,
+                                 model.match, model.chance_weight);
+    e.cancel_bf = chance_evidence(cancelled, others, model.chance_cancel, model.cancel_power,
+                                  model.cancel, model.chance_weight);
     out.rows.push_back(report_gap(info, context, terms, judged[i], e, i));
     out.rows.back().identity = identity;
   }
@@ -1310,23 +1288,25 @@ TieEvidence tie_evidence(const std::vector<bool>& broken, const std::vector<doub
     const auto [center, spread] = center_spread(others);
     const double width = std::max({spread, 0.1 * std::fabs(center), settings.identity_share});
     e.usual_share = center;
-    e.gap_fits = std::fabs(shares[k] - center) <= kGapSpread * width;
+    e.gap_fits = std::fabs(shares[k] - center) <= settings.model.identities.gap_spread * width;
   }
   return e;
 }
 
 // structural, field_error, unexplained.
-std::array<double, 3> tie_posterior(const TieEvidence& e, const StatementPriors& priors) {
+std::array<double, 3> tie_posterior(const TieEvidence& e, const StatementSettings& settings) {
+  const StatementPriors& priors = settings.priors;
+  const IdentityModel& model = settings.model.identities;
   std::array<double, 3> score{std::log(priors.identity_structural),
                               std::log(priors.identity_field_error),
                               std::log(priors.identity_unexplained)};
-  score[1] += e.named ? e.named_bf : kNoMatchError;
+  score[1] += e.named ? e.named_bf : model.no_match;
   // The series' structure needs its own gaps to account for this one, as DQ903's
   // needs persistence: with too few breaks to say, nothing does.
   if (!e.gap_fits) {
-    score[0] += kNotPersistent;
+    score[0] += model.not_persistent;
   } else {
-    score[0] += *e.gap_fits ? kGapFits : kGapApart;
+    score[0] += *e.gap_fits ? model.gap_fits : model.gap_apart;
   }
   score[0] += e.rate.log_odds;
   score[2] += e.rate.log_odds;
@@ -1347,9 +1327,10 @@ std::array<double, 3> tie_posterior(const TieEvidence& e, const StatementPriors&
 // sub-family's. `detail.score` is the model's, before any map.
 Violation tie_finding(const CheckInfo& info, const SeriesContext& context, std::size_t row,
                       const TieEvidence& e, std::string_view error_name, PeriodType type) {
+  const IdentityModel& model = context.statement_config().model.identities;
   const Series& s = context.series;
   const StatementSettings& settings = context.statement_config();
-  const std::array<double, 3> p = tie_posterior(e, settings.priors);
+  const std::array<double, 3> p = tie_posterior(e, settings);
   const double raw = p[1] + (settings.unexplained_is_error ? p[2] : 0.0);
   Violation v = statement_finding(info, s, row, true);
   const StatementCalibration& calibration = settings.calibration;
@@ -1361,7 +1342,8 @@ Violation tie_finding(const CheckInfo& info, const SeriesContext& context, std::
                         "breaks in " + history_text(e.rate, type) + ", against the rate " +
                             format_number(settings.break_rate)});
   if (e.gap_fits) {
-    v.evidence.push_back({"gap_fits_series", *e.gap_fits, *e.gap_fits ? kGapFits : kGapApart,
+    v.evidence.push_back({"gap_fits_series", *e.gap_fits,
+                          *e.gap_fits ? model.gap_fits : model.gap_apart,
                           "the series' other breaks, as a share of the scale"});
   }
   v.detail.push_back({"score", raw});
@@ -1374,12 +1356,12 @@ Violation tie_finding(const CheckInfo& info, const SeriesContext& context, std::
 // Whether tie k cancels the next: one balance sheet's cash out of line with the
 // cash flows either side, within the tolerance and the window, as a value put
 // wrong cancels (DE-11).
-bool cash_pair(const std::vector<CashTie>& ties, std::size_t k) {
+bool cash_pair(const std::vector<CashTie>& ties, std::size_t k, double window) {
   return k + 1 < ties.size() && ties[k].broken && ties[k + 1].broken &&
          ties[k + 1].before == ties[k].after &&
          std::fabs(ties[k].gap + ties[k + 1].gap) <=
              std::min(ties[k].tolerance, ties[k + 1].tolerance) &&
-         cancel(ties[k].gap, ties[k + 1].gap);
+         cancel(ties[k].gap, ties[k + 1].gap, window);
 }
 
 // Why a tie broke, for its message: the model's best reading where it is no error.
@@ -1396,6 +1378,7 @@ std::string tie_reading(const TieEvidence& e, double p_error, PeriodType type) {
 // cancel are one balance sheet's cash out of line with both cash flows around it:
 // one report, on that balance sheet. A run of them pairs from its start.
 void judge_cash(const CheckInfo& info, const SeriesContext& context, std::vector<Violation>& out) {
+  const IdentityModel& model = context.statement_config().model.identities;
   const Series& s = context.series;
   const StatementSettings& settings = *context.statement_settings;
   const std::vector<double>* cash = s.statements.item(settings.cash_tie.at(0));
@@ -1415,7 +1398,7 @@ void judge_cash(const CheckInfo& info, const SeriesContext& context, std::vector
     const std::vector<CashTie>& ties = all.at(t);
     all_paired.at(t).assign(ties.size(), false);
     for (std::size_t k = 0; k + 1 < ties.size(); ++k) {
-      if (cash_pair(ties, k)) {
+      if (cash_pair(ties, k, model.cancel_window)) {
         all_paired.at(t)[k] = true;
         all_paired.at(t)[k + 1] = true;
       }
@@ -1430,7 +1413,9 @@ void judge_cash(const CheckInfo& info, const SeriesContext& context, std::vector
       broken.push_back(tie.broken);
       shares.push_back(tie.gap / tie.scale);
     }
-    const auto pairs_next = [&ties](std::size_t k) { return cash_pair(ties, k); };
+    const auto pairs_next = [&ties, &model](std::size_t k) {
+      return cash_pair(ties, k, model.cancel_window);
+    };
     for (std::size_t k = 0; k < ties.size(); ++k) {
       const CashTie& tie = ties[k];
       if (!tie.broken) {
@@ -1453,7 +1438,8 @@ void judge_cash(const CheckInfo& info, const SeriesContext& context, std::vector
           }
         }
         e.named = true;
-        e.named_bf = chance_evidence(seen, others, kChanceCancel, kCancelPower, kCancel);
+        e.named_bf = chance_evidence(seen, others, model.chance_cancel, model.cancel_power,
+                                     model.cancel, model.chance_weight);
         Violation v = tie_finding(info, context, tie.after, e, "field_error", type);
         v.known = std::max({known_of(s, tie.before), known_of(s, tie.after), known_of(s, tie.flow),
                             known_of(s, ties[k + 1].flow)});
@@ -1685,6 +1671,7 @@ void report_chronic_sums(const CheckInfo& info, const SeriesContext& context, St
 // a change of fiscal year can label a transition period with the year it shares.
 void judge_quarter_sums(const CheckInfo& info, const SeriesContext& context,
                         std::vector<Violation>& out) {
+  const IdentityModel& model = context.statement_config().model.identities;
   const Series& s = context.series;
   const StatementSettings& settings = *context.statement_settings;
   for (const Statement statement : {Statement::kIncome, Statement::kCashFlow}) {
@@ -1722,7 +1709,8 @@ void judge_quarter_sums(const CheckInfo& info, const SeriesContext& context,
           seen += static_cast<std::size_t>(judged[r].lead.margin >= 0.5);
         }
       }
-      e.named_bf = chance_evidence(seen, others, kChanceMatch, kMatchPower, kMatch);
+      e.named_bf = chance_evidence(seen, others, model.chance_match, model.match_power, model.match,
+                                   model.chance_weight);
       Violation v =
           tie_finding(info, context, row, e, lead.target == 4 ? "year_error" : "quarter_error",
                       PeriodType::kAnnual);

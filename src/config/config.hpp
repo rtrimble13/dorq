@@ -5,11 +5,13 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "config/model.hpp"
 #include "dorq/calendar.hpp"
 #include "dorq/date.hpp"
 #include "dorq/frequency.hpp"
@@ -90,6 +92,7 @@ struct CoverageSettings {
   double trade_size = 1000.0;              // volume per trade, for the density volume implies
   double sparse_density = 0.8;             // DQ302 below this
   int publication_lag = 1;                 // DQ304: latest sessions not yet expected
+  CoverageModels model;                    // [coverage.model]
 };
 
 struct CoveragePatch {
@@ -102,6 +105,7 @@ struct CoveragePatch {
   std::optional<double> trade_size;
   std::optional<double> sparse_density;
   std::optional<int> publication_lag;
+  ConstantsPatch model;
 
   void apply_to(CoverageSettings& settings) const;
 };
@@ -223,6 +227,7 @@ struct PriceSettings {
   double source_seam_bf = 30.0;
   double source_era_bf = 10.0;
   PricePriors priors;
+  PriceModels model;  // [price.model]: the constants of the models (DE-35)
   // [calibration] p_error_map (from `dorq calibrate`): a monotone map from the
   // model's p_error to a calibrated one, as (raw, calibrated) knots in rising
   // order, interpolated linearly. Empty: p_error as the model computes it.
@@ -257,6 +262,7 @@ struct PricePatch {
   std::optional<double> seam_tail_prob;
   std::optional<double> source_seam_bf;
   std::optional<double> source_era_bf;
+  ConstantsPatch model;
   // [priors]
   std::optional<double> market_move;
   std::optional<double> bad_print;
@@ -297,6 +303,7 @@ struct CohortSettings {
   std::vector<std::string> by;
   double failure_prior = 0.01;
   double thin_day_sd = 0.3;
+  CohortModels model;  // [coverage.cohort_model]
 };
 
 // Probability thresholds that turn p_error into a severity.
@@ -466,7 +473,7 @@ struct CodeCalibration {
 
 // [statements]: the judgements the statement checks make (doc/statements.md). What
 // an item is comes from --items; these are the settings a check applies to them.
-// Global, not per profile.
+// A profile may set any of them but [statements.calibration] (StatementPatch).
 struct StatementSettings {
   std::vector<Identity> identities;       // sorted by name
   std::vector<std::string> nonnegative;   // items that cannot be negative
@@ -512,6 +519,7 @@ struct StatementSettings {
   int chronic_min_periods = 8;
   double chronic_warn_share = 0.5;
   StatementPriors priors;
+  StatementModels model;  // [statements.model.*]: the constants of the models (DE-35)
   StatementCalibration calibration;
   // Set by `dorq calibrate` alone, never by a file: report every candidate the
   // value model judges, a real change too, so that the fit sees the innocent ones.
@@ -523,6 +531,20 @@ struct StatementSettings {
   // "total_assets"), for checking them against --items.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>> named_items() const;
   bool operator==(const StatementSettings&) const = default;
+};
+
+// A partial StatementSettings: what a profile's [statements] table sets (DE-35).
+struct StatementPatch {
+  // The values set, over the defaults: identities, explained_by and break_rates hold
+  // only the names the profile gives.
+  StatementSettings values;
+  std::set<std::string, std::less<>> keys;  // which are set: "break_rate", "priors.bad_value"
+  ConstantsPatch model;
+
+  // As an included file would: identities, explained_by and break_rates are added to
+  // the others by name, and everything else replaces.
+  void apply_to(StatementSettings& settings) const;
+  [[nodiscard]] bool empty() const noexcept { return keys.empty() && model.empty(); }
 };
 
 struct SeriesMeta;
@@ -545,6 +567,7 @@ struct Profile {
   IntegrityPatch integrity;
   CoveragePatch coverage;
   PricePatch price;
+  StatementPatch statements;
 
   [[nodiscard]] bool matches(const Series& series, const SeriesMeta* meta = nullptr) const;
   [[nodiscard]] bool matches_on_meta() const noexcept {
@@ -622,6 +645,11 @@ class ConfigError : public std::runtime_error {
 
 // The effective configuration as TOML, every key present.
 [[nodiscard]] std::string to_toml(const Config& config);
+
+// [statements] for one series: the global settings, with each matching profile's over
+// them in name order (DE-35).
+[[nodiscard]] StatementSettings statements_for(const Config& config, const Series& series,
+                                               const SeriesMeta* meta);
 
 // A short, stable hash of the settings that can change what is reported:
 // selection, severity threshold, input interpretation, check settings, profiles.

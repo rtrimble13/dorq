@@ -18,6 +18,7 @@
 #include <CLI/CLI.hpp>
 
 #include "calibrate/calibrate.hpp"
+#include "calibrate/constants.hpp"
 #include "calibrate/labels.hpp"
 #include "calibrate/statements.hpp"
 #include "checks/check.hpp"
@@ -112,6 +113,7 @@ struct CalibrateCommand {
   bool no_grid = false;
   bool no_isotonic = false;
   double holdout = 0.0;
+  std::vector<std::string> constants;  // the tables to fit; "all"
   std::string name;
   std::string out;
 };
@@ -253,28 +255,45 @@ void stamp_items_digest(Config& config, const std::string& items, const fs::path
 }
 
 // [statements] may name only items --items lists, when it is given: an item it
-// does not list is a typo, or a column that is not read (exit 2).
-void validate_statement_items(const Config& config, const Context& context,
-                              const std::string& items) {
+// does not list is a typo, or a column that is not read (exit 2). `section` is the
+// table: the global one, or a profile's with the global settings under it.
+void validate_statement_items(const StatementSettings& settings, const std::string& section,
+                              const Context& context, const std::string& items) {
   // explained_by names identities, which must be there whatever the items.
-  for (const auto& [name, explaining] : config.statements.explained_by) {
-    const auto& identities = config.statements.identities;
-    if (std::none_of(identities.begin(), identities.end(),
+  for (const auto& [name, explaining] : settings.explained_by) {
+    if (std::none_of(settings.identities.begin(), settings.identities.end(),
                      [&name](const Identity& identity) { return identity.name == name; })) {
-      throw ConfigError("statements.explained_by names the identity \"" + name +
-                        "\", which statements.identities does not define");
+      std::string message = section;
+      message += ".explained_by names the identity \"" + name;
+      message += "\", which " + section;
+      message += ".identities does not define";
+      throw ConfigError(message);
     }
   }
   if (!context.have_items) {
     return;
   }
-  for (const auto& [where, item] : config.statements.named_items()) {
+  for (const auto& [where, item] : settings.named_items()) {
     if (context.item(item) == nullptr) {
-      std::string message = "statements." + where;
+      std::string message = section;
+      message += "." + where;
       message += " names \"" + item + "\", which ";
       message += items;
       message += " does not list";
       throw ConfigError(message);
+    }
+  }
+}
+
+void validate_statement_items(const Config& config, const Context& context,
+                              const std::string& items) {
+  validate_statement_items(config.statements, "statements", context, items);
+  for (const Profile& profile : config.profiles) {
+    if (!profile.statements.empty()) {
+      StatementSettings settings = config.statements;
+      profile.statements.apply_to(settings);
+      validate_statement_items(settings, "profiles." + profile.name + ".statements", context,
+                               items);
     }
   }
 }
@@ -553,6 +572,40 @@ int run_calibrate(const CalibrateCommand& command, CLI::App& cmd, Io& io) {
   const bool statements = std::any_of(series.begin(), series.end(), [](const Series& s) {
     return s.kind == SeriesKind::kStatements;
   });
+  // The constants first (DE-35), on --holdout's series: the priors and the maps are
+  // then fitted to what the checks say with them.
+  ConstantsReport constants;
+  if (!command.constants.empty()) {
+    if (command.holdout <= 0.0) {
+      throw UsageError(
+          "--constants needs --holdout: a constant is kept only where it does better on "
+          "series the fit did not see");
+    }
+    ConstantsOptions constants_options;
+    constants_options.clean_unlabelled = command.clean_unlabelled;
+    constants_options.holdout = command.holdout;
+    constants_options.threads = calibrate_options.threads;
+    constants_options.as_of = as_of;
+    const std::vector<std::string> known = constant_sections(statements);
+    for (const std::string& section : command.constants) {
+      if (section == "all") {
+        constants_options.sections = known;
+      } else if (std::find(known.begin(), known.end(), section) != known.end()) {
+        constants_options.sections.push_back(section);
+      } else {
+        std::string list = "all";
+        for (const std::string& name : known) {
+          list += ", " + name;
+        }
+        std::string message = "--constants: \"";
+        message += section;
+        message += "\" is not one of this input's tables: ";
+        message += list;
+        throw UsageError(message);
+      }
+    }
+    constants = fit_constants(series, labels, config, calendar, context, constants_options);
+  }
   std::string toml;
   std::string summary;
   if (statements) {
@@ -572,6 +625,10 @@ int run_calibrate(const CalibrateCommand& command, CLI::App& cmd, Io& io) {
         calibrate(series, labels, config, calendar, context, calibrate_options);
     toml = priors_toml(report);
     summary = calibration_summary(report);
+  }
+  if (!command.constants.empty()) {
+    toml += constants_toml(constants);
+    summary += constants_summary(constants);
   }
   if (command.out.empty()) {
     io.out << toml;
@@ -776,6 +833,11 @@ int run(std::span<const char* const> args, Io& io) {
       ->add_option("--holdout", calibrate_command.holdout,
                    "Share of series held out to report on (by id)")
       ->check(CLI::Range(0.0, 0.9));
+  calibrate_cmd
+      ->add_option("--constants", calibrate_command.constants,
+                   "Also fit the models' constants: all, or config tables such as "
+                   "statements.model.identities, by commas (slow; needs --holdout)")
+      ->delimiter(',');
   calibrate_cmd->add_flag("--clean-unlabelled", calibrate_command.clean_unlabelled,
                           "Count scored moves that match no label as market facts");
   calibrate_cmd->add_flag("--no-grid", calibrate_command.no_grid,

@@ -46,6 +46,7 @@ dorq calibrate bars.csv --labels labels.jsonl --config priors/fafnir.toml \
 | `--name T` | The `[calibration] version`. The default is the labels file's stem |
 | `--holdout X` | Hold out this share of series (0–0.9), chosen by a hash of the series id, and report on them |
 | `--clean-unlabelled` | Count a scored move that matches no label as a market fact. Use this only when every fault is labelled, as with dorq-synth |
+| `--constants T` | Fit the models' constants too: `all`, or tables by commas (`price.model.volume`). Slow; needs `--holdout` ([below](#the-models-constants)) |
 | `--no-grid` | Keep `jump_prob`, `jump_scale` and `ratio_tolerance` as configured |
 | `--no-isotonic` | Write no `p_error_map` |
 
@@ -296,8 +297,11 @@ dorq calibrate statements.csv --labels labels.jsonl --items items.csv \
    is part of the evidence, so the weights hold at `break_rate`.
    A row's or an era's DQ912 is left out, since its posterior is not the value
    model's. With 30 held-out observations or more, the penalty's width is
-   chosen from {0.25, 0.5, 1, 1.5, 3} e-folds by their log-likelihood.
-   Otherwise it is 1.5.
+   chosen from {0.25, 0.5, 1, 1.5, 3} e-folds by their log-likelihood, and the
+   configured priors stay where no width does better than they do (since 0.28.0,
+   DE-35; the summary then gives a spread of 0). Otherwise it is 1.5.
+   The fit is of the global priors: a profile's own `[statements.priors]` stand aside
+   for it, and still replace the fitted ones in a check.
 3. **The p_error maps.** Each sub-family (DQ90x, DQ91x, DQ92x, DQ93x, DQ94x)
    gets an isotonic map of its own, fitted on the codes that apply it: DQ903,
    DQ904, DQ911 to DQ916, DQ919, DQ921, DQ922, DQ931, DQ932 and DQ942. The
@@ -370,6 +374,44 @@ seed 1 (`--clean-unlabelled --holdout 0.3`) and applied to seeds 2 to 20:
 
 CTest's `synth.statements-calibrate` holds the seed 1 to seed 2 case. On a
 warehouse, measure the fit with dorq-eval on held-out labels, before and after.
+
+## The models' constants
+
+`--constants` fits the numbers inside the models too (since 0.28.0, DE-35): the tables
+[constants.md](constants.md) lists, for the kind of series given.
+
+```bash
+dorq calibrate prices.csv --labels labels.jsonl --holdout 0.3 --constants all --out fit.toml
+dorq calibrate statements.csv --items items.csv --labels labels.jsonl --holdout 0.3 \
+     --constants statements.model.identities,statements.model.values --out fit.toml
+```
+
+The constants feed models of different shapes, so the fit asks only what every check
+gives: its reports.
+
+1. **The loss.** The checks run on the labelled series. A fault label costs −log of the
+   largest `p_error` among the reports that cover and name it, and a floor when there is
+   none. A report the labels call innocent (or, with `--clean-unlabelled`, one no label
+   covers) costs −log(1 − `p_error`). A constant that matters to several checks is fitted
+   to all of them at once.
+2. **The search.** One constant moves at a time, by half an e-fold (for evidence, by one
+   unit of log Bayes factor), at most six steps, under a prior centred on the configured
+   value with a standard deviation of two steps. A move must gain more than one unit of
+   log likelihood net of it. So a constant the labels say little about stays where it is.
+3. **The check.** The moved constants are kept only if the held-out series' loss is lower
+   with them, on 30 held-out outcomes or more. If not, none is written, and the summary
+   says so.
+4. The priors and the maps are then fitted with the constants that were kept.
+
+Lists (such as `scale_powers`), `[price.model.volume_ratios]` and
+`[coverage.cohort_model]` are not fitted: set them by hand. Expect a few constants to
+move, not many. On dorq-synth's statements, seeds 1 to 8 with 40% held out, none to
+three of 91 moved, and four fits of the eight were kept. On its bars (seed 1), four of
+104 moved, and the held-out loss fell from 56.8 to 29.6. A fit on synthetic faults says
+nothing about real ones, so the defaults are as they were.
+
+The checks run once or more for each constant: a minute or two for a few hundred series
+on one core. Name the tables you have labels for to make it shorter.
 
 ## Re-calibrating
 

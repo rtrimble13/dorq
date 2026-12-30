@@ -130,15 +130,6 @@ std::optional<std::array<bool, kCount>> allowed_for(const Label& label) {
   return a;
 }
 
-std::uint64_t fnv(std::string_view text) {
-  std::uint64_t hash = 0xcbf29ce484222325ULL;
-  for (const char ch : text) {
-    hash ^= static_cast<unsigned char>(ch);
-    hash *= 0x100000001b3ULL;
-  }
-  return hash;
-}
-
 // The price settings and bounds the engine would use for a series: the global
 // ones, with the matching profiles' patches over them.
 struct SeriesSettings {
@@ -299,8 +290,7 @@ class Collector {
                         .market = context_.market ? &context_.market.value() : nullptr,
                         .nav_priced = meta != nullptr && meta->nav_priced.value_or(false),
                         .trade_size = settings.trade_size});
-    const bool test =
-        options_.holdout > 0.0 && static_cast<double>(fnv(s.id) % 1000) < options_.holdout * 1000.0;
+    const bool test = is_held_out(s.id, options_.holdout);
     for (const PriceFinding& finding : analysis.findings) {
       if (finding.claimed || std::none_of(finding.considered.begin(), finding.considered.end(),
                                           [](bool on) { return on; })) {
@@ -586,20 +576,6 @@ class CodeCollect final : public ResultSink {
   bool every_series_;
 };
 
-// Whether a fault label names the code: its `expect` is empty, or lists it.
-bool expects(const Label& label, std::string_view code) {
-  if (label.expect.empty()) {
-    return true;
-  }
-  std::stringstream codes(label.expect);
-  for (std::string c; std::getline(codes, c, '|');) {
-    if (c == code) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // What the labels say of a report: an error (a fault label within kSlackDays that
 // expects the code), not one (a market fact on its span whose `codes` it falls
 // under), or nothing. The fault wins; the weight is the largest among the labels
@@ -632,7 +608,7 @@ CodeJudgement judge_code(const CodeReport& r, const std::vector<const Label*>& l
         r.first.days() > l->last.days() + kSlackDays) {
       continue;
     }
-    if (!expects(*l, r.code)) {
+    if (!label_names(*l, r.code)) {
       fault.other_fault = true;
       continue;
     }
@@ -719,8 +695,7 @@ std::vector<CodeMapFit> fit_code_maps(const std::vector<Series>& series,
       }
       j = {.labelled = true, .error = false, .other_fault = false, .weight = 1.0};
     }
-    const bool test = options.holdout > 0.0 &&
-                      static_cast<double>(fnv(r.series) % 1000) < options.holdout * 1000.0;
+    const bool test = is_held_out(r.series, options.holdout);
     CodePoints& points = by_code[r.code];
     const WeightedPoint point{r.p, j.error ? 1.0 : 0.0, j.weight};
     (test ? points.test : points.train).push_back(point);

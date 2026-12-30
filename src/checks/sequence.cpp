@@ -117,7 +117,7 @@ struct Lag {
   double sd = 0.0;
 };
 
-Lag usual_lag(const Series& s, bool ten_k) {
+Lag usual_lag(const Series& s, bool ten_k, const StatementModels& model) {
   const StatementRows& st = s.statements;
   std::vector<double> lags;
   for (std::size_t r = 0; r < st.size(); ++r) {
@@ -129,7 +129,7 @@ Lag usual_lag(const Series& s, bool ten_k) {
     }
   }
   if (lags.size() < 4) {
-    return {ten_k ? 75.0 : 42.0, 15.0};
+    return {ten_k ? model.filings.annual_lag : model.filings.quarter_lag, model.filings.lag_spread};
   }
   std::sort(lags.begin(), lags.end());
   const double median = lags[lags.size() / 2];
@@ -137,7 +137,7 @@ Lag usual_lag(const Series& s, bool ten_k) {
     x = std::fabs(x - median);
   }
   std::sort(lags.begin(), lags.end());
-  return {median, std::max(4.0, 1.4826 * lags[lags.size() / 2])};
+  return {median, std::max(model.sequence.least_spread, 1.4826 * lags[lags.size() / 2])};
 }
 
 // The latest knowledge date the series holds: what a period not yet filed is
@@ -172,7 +172,6 @@ Violation break_violation(const CheckInfo& info, const Series& s, const Period& 
       break;  // the model's p_error and severity: judge_gap
     case Break::kMislabel:
       v.severity = Severity::kWarn;
-      v.p_error = 0.8;
       break;
     case Break::kFiscalYearChange:
     case Break::kNotYetFiled:
@@ -276,10 +275,10 @@ std::vector<Date> missing_ends(const Period& a, const Period& b, PeriodType type
 // - The annual rows have the year. An issuer that files only the year (before it
 //   registered, or once it caught up late) leaves that; without them it left nothing.
 // - The gap repeats. A period is missing at its rate each time; a cadence, once.
-std::array<double, 3> gap_posterior(const StatementPriors& priors, bool covered, int run) {
-  constexpr double kUncovered = 0.1;
+std::array<double, 3> gap_posterior(const StatementPriors& priors, bool covered, int run,
+                                    double uncovered) {
   const double missing = priors.period_missing;
-  const double annual = priors.period_annual_only * (covered ? 1.0 : kUncovered);
+  const double annual = priors.period_annual_only * (covered ? 1.0 : uncovered);
   const double cadence = priors.period_cadence * std::pow(priors.period_missing, 1 - run);
   const double sum = missing + annual + cadence;
   if (!std::isfinite(sum)) {
@@ -349,7 +348,7 @@ std::optional<Gap> read_gap(const Sequence& seq, std::size_t p) {
     return gap;
   }
   // Filed after the latest knowledge date the series holds: not yet filed.
-  const Lag lag = usual_lag(s, !quarters);
+  const Lag lag = usual_lag(s, !quarters, seq.context.statement_config().model);
   if (gap.ends.front().days() + static_cast<int>(lag.median + 3.0 * lag.sd) >
       latest_known(s).days()) {
     gap.kind = Break::kNotYetFiled;
@@ -359,7 +358,8 @@ std::optional<Gap> read_gap(const Sequence& seq, std::size_t p) {
   gap.run = static_cast<int>(last - first) + 1;
   gap.covered = quarters && std::all_of(gap.ends.begin(), gap.ends.end(),
                                         [&](Date end) { return year_covers(seq.years, end); });
-  gap.p = gap_posterior(seq.context.statement_config().priors, gap.covered, gap.run);
+  gap.p = gap_posterior(seq.context.statement_config().priors, gap.covered, gap.run,
+                        seq.context.statement_config().model.sequence.uncovered);
   if (gap.p[2] > gap.p[0] && gap.p[2] > gap.p[1]) {
     gap.kind = Break::kCadence;
     gap.last = last;
@@ -508,6 +508,7 @@ void judge_sequence(const CheckInfo& info, const SeriesContext& context, PeriodT
                                       " was due, and no period is missing" +
                                       (resumes ? " (the labels after it resume the cycle)" : ""),
                                   0);
+    v.p_error = settings.model.sequence.mislabel;
     SuggestedAction action{"check_labels", {}, {}};
     action.fields.push_back({"fiscal_date", b.end.to_string()});
     action.fields.push_back({"fiscal_period", std::string{to_string(advance(a.label, 1))}});
@@ -620,7 +621,7 @@ void StatementsStale::run(const SeriesContext& context, std::vector<Violation>& 
     ten_k = years.empty() ? latest.label == FiscalPeriod::kQ3
                           : std::abs(next_end.days() - years.back().end.days() - 365) <= 20;
   }
-  const Lag lag = usual_lag(s, ten_k);
+  const Lag lag = usual_lag(s, ten_k, context.statement_config().model);
   const auto due = Date::from_days(next_end.days() + static_cast<int>(std::lround(lag.median)));
   // A security no longer trading at the as-of date is not stale: it files no more.
   constexpr int kTradingSlack = 30;  // days its last trade may lag the as-of date
@@ -635,13 +636,14 @@ void StatementsStale::run(const SeriesContext& context, std::vector<Violation>& 
   if (overdue <= 0.0) {
     return;
   }
+  const SequenceModel& model = context.statement_config().model.sequence;
   // The chance a filing on time is still to come this late: the issuer's spread,
   // with a fat tail for the late filings every issuer has now and then.
   const auto upper = [](double z) { return 0.5 * std::erfc(z / std::numbers::sqrt2); };
-  const double tail = 0.9 * upper(overdue / lag.sd) + 0.1 * upper(overdue / (4.0 * lag.sd));
-  constexpr double kStalePrior = 0.02;
+  const double tail = (1.0 - model.late_share) * upper(overdue / lag.sd) +
+                      model.late_share * upper(overdue / (model.late_spread * lag.sd));
   const double p = context.statement_config().calibration.apply(
-      info().code, kStalePrior / (kStalePrior + (1.0 - kStalePrior) * tail));
+      info().code, model.stale_prior / (model.stale_prior + (1.0 - model.stale_prior) * tail));
   const std::optional<Severity> severity = context.thresholds.for_probability(p);
   if (!severity) {
     return;

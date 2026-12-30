@@ -31,25 +31,7 @@ ShareHypothesis ShareFinding::explanation() const noexcept {
 
 namespace {
 
-constexpr double kStepSd =
-    0.02;  // a clean step measured: rounding, and an average not quite restated
-constexpr double kCapSd = 0.25;  // the market cap's move between two filings, without a line's own
-constexpr double kCapFloor = 0.05;   // the least a line's market cap spread is taken to be
-constexpr double kCapTail = 0.15;    // the share of market cap moves from the fat tail
-constexpr double kRealSd = 0.35;     // an offering's step
-constexpr double kRealWide = 0.5;    // the share of large real steps of any size (DE-33): a merger
-                                     // paid in shares, a listing by one, a reorganization
-constexpr double kMinStep = 0.22;    // log 1.25: smaller steps are issuance
-constexpr double kMatch = 0.06;      // a step at a split's ratio, to within this on the log scale
-constexpr double kSame = 0.1;        // two steps of one cause, to within this
-constexpr double kMatchMax = 0.25;   // ... widened by a line's own real steps, at most this
-constexpr double kSplitRate = 0.04;  // splits missing from the actions a year: 0.01 a quarter
-constexpr double kTermsPrior = 0.01;
-constexpr double kUnitPrior = 0.002;
-constexpr double kMismatchPrior = 0.01;  // DQ922: a period's count stored wrong
-constexpr double kLargeIssuance =
-    0.05;                         // the share of a count's steps that are offerings or mergers
-constexpr double kPairSd = 0.05;  // DQ922: weighted-average against outstanding, without issuance
+// The model's constants are [statements.model.shares]'s (config/model.hpp).
 constexpr std::array<int, 4> kPowers{3, -3, 6, -6};
 constexpr double kNegInf = -std::numeric_limits<double>::infinity();
 
@@ -69,20 +51,20 @@ double log_add(double a, double b) {
   return m + std::log(std::exp(a - m) + std::exp(b - m));
 }
 
-// The log density of a large real step in a count: an offering's, or, kRealWide of
+// The log density of a large real step in a count: an offering's, or, large_wide of
 // the time, one of any size up to a hundredfold either way, uniform on the log scale.
-double large_log_pdf(double x) {
+double large_log_pdf(double x, const ShareModel& model) {
   const double widest = 2.0 * std::numbers::ln10;  // log 100
   const double any = std::fabs(x) <= widest ? -std::log(2.0 * widest) : kNegInf;
-  return log_add(std::log(1.0 - kRealWide) + normal_log_pdf(x, 0.0, kRealSd),
-                 std::log(kRealWide) + any);
+  return log_add(std::log(1.0 - model.large_wide) + normal_log_pdf(x, 0.0, model.large_sd),
+                 std::log(model.large_wide) + any);
 }
 
 // The log density of a count's real step: mostly the count's own small moves, now and
 // then a large one.
-double real_log_pdf(double x, double noise) {
-  return log_add(std::log(1.0 - kLargeIssuance) + normal_log_pdf(x, 0.0, noise),
-                 std::log(kLargeIssuance) + large_log_pdf(x));
+double real_log_pdf(double x, double noise, const ShareModel& model) {
+  return log_add(std::log(1.0 - model.large_share) + normal_log_pdf(x, 0.0, noise),
+                 std::log(model.large_share) + large_log_pdf(x, model));
 }
 
 bool usable(double x) { return std::isfinite(x) && x > 0.0; }
@@ -171,36 +153,39 @@ struct Nearest {
   double power_ll = -std::numeric_limits<double>::infinity();
 };
 
-// How near a step must be to a ratio: kMatch, or 2.5 times the step's spread (a
+// How near a step must be to a ratio: `match`, or 2.5 times the step's spread (a
 // split's ratio plus the line's real change meanwhile), whichever is wider.
-double tolerance(double sd) { return std::min(kMatchMax, std::max(kMatch, 2.5 * sd)); }
+double tolerance(double sd, const ShareModel& model) {
+  return std::min(model.match_most, std::max(model.match, 2.5 * sd));
+}
 
 // A step's spread about a clean ratio on a line whose real steps spread by `noise`.
-double ratio_sd(double noise) { return std::hypot(kStepSd, noise); }
+double ratio_sd(double noise, const ShareModel& model) { return std::hypot(model.step_sd, noise); }
 
-Nearest nearest(double d, const PriceSettings& price, double sd) {
+Nearest nearest(double d, const PriceSettings& price, double sd, const ShareModel& model) {
+  const SplitWeights& weights = price.model.split_weights;
   Nearest n;
   double total = 0.0;
   for (const SplitRatio& r : price.split_ratios) {
-    total += split_weight(r);
+    total += split_weight(r, weights);
   }
   double best = std::numeric_limits<double>::infinity();
   for (const SplitRatio& r : price.split_ratios) {
-    n.ratio_ll =
-        log_add(n.ratio_ll, std::log(split_weight(r) / total) + normal_log_pdf(d, log_of(r), sd));
+    n.ratio_ll = log_add(
+        n.ratio_ll, std::log(split_weight(r, weights) / total) + normal_log_pdf(d, log_of(r), sd));
     if (std::fabs(d - log_of(r)) < best) {
       best = std::fabs(d - log_of(r));
       n.ratio = r;
     }
   }
-  if (best > tolerance(sd)) {
+  if (best > tolerance(sd, model)) {
     n.ratio.reset();
   }
   for (const int k : kPowers) {
     const double ll = normal_log_pdf(d, k * std::numbers::ln10, sd) - std::log(4.0);
     if (ll > n.power_ll) {
       n.power_ll = ll;
-      n.power = std::fabs(d - k * std::numbers::ln10) < tolerance(sd) ? k : 0;
+      n.power = std::fabs(d - k * std::numbers::ln10) < tolerance(sd, model) ? k : 0;
     }
   }
   return n;
@@ -222,10 +207,14 @@ std::array<double, 4> softmax(const std::array<double, 4>& log) {
 
 // The prior of a split missing from the actions with its ex-date in (from, to]: a
 // rate a year, so a wide window (a restatement years later) is likelier to hold one.
-double missing_split_prior(Date from, Date to) {
+double missing_split_prior(Date from, Date to, const ShareModel& model) {
   const double years = std::max(1.0, static_cast<double>(to.days() - from.days())) / 365.25;
-  return 1.0 - std::exp(-kSplitRate * years);
+  return 1.0 - std::exp(-model.split_rate * years);
 }
+
+// The log of what the errors' priors leave a real step: never nothing, however wide the
+// window a missing split has.
+double log_rest(double rest) { return std::log(std::max(rest, 1e-12)); }
 
 // A missing split's fit to a log ratio `s` (shares after over before), at the price
 // before it: its direction by the price level (forward splits bring a high price
@@ -235,26 +224,28 @@ struct SplitFit {
   double ll = kNegInf;
 };
 
-SplitFit split_fit(double s, double price, const PriceSettings& ps, double sd) {
-  const double forward = usable(price) ? split_level_weights(price) : 0.5;
+SplitFit split_fit(double s, double price, const PriceSettings& ps, double sd,
+                   const ShareModel& model) {
+  const SplitWeights& weights = ps.model.split_weights;
+  const double forward = usable(price) ? split_level_weights(price, ps.model.price) : 0.5;
   double forward_total = 0.0;
   double reverse_total = 0.0;
   for (const SplitRatio& r : ps.split_ratios) {
-    (r.shares_after > r.shares_before ? forward_total : reverse_total) += split_weight(r);
+    (r.shares_after > r.shares_before ? forward_total : reverse_total) += split_weight(r, weights);
   }
   SplitFit fit;
   double best = std::numeric_limits<double>::infinity();
   for (const SplitRatio& r : ps.split_ratios) {
     const bool up = r.shares_after > r.shares_before;
     const double total = up ? forward_total : reverse_total;
-    const double weight = (up ? forward : 1.0 - forward) * split_weight(r) / total;
+    const double weight = (up ? forward : 1.0 - forward) * split_weight(r, weights) / total;
     fit.ll = log_add(fit.ll, std::log(weight) + normal_log_pdf(s, log_of(r), sd));
     if (std::fabs(s - log_of(r)) < best) {
       best = std::fabs(s - log_of(r));
       fit.ratio = r;
     }
   }
-  if (best > tolerance(sd)) {
+  if (best > tolerance(sd, model)) {
     fit.ratio.reset();
   }
   return fit;
@@ -292,13 +283,14 @@ double to_latest(const ShareContext& sc, Date known) {
 // twice it, the step is; nullptr for none. `multiple` is the matching one.
 const SplitAction* split_in(const ShareContext& sc, Date from, Date to, double d, double sd,
                             double* multiple = nullptr) {
+  const ShareModel& model = sc.settings.model.shares;
   for (const SplitAction& split : sc.splits) {
     if (split.ex_date <= from || split.ex_date > to) {
       continue;
     }
     const double l = std::fabs(std::log(split.numerator / split.denominator));
     for (const double m : {l, 2.0 * l}) {
-      if (std::fabs(std::fabs(d) - m) < tolerance(sd)) {
+      if (std::fabs(std::fabs(d) - m) < tolerance(sd, model)) {
         if (multiple != nullptr) {
           *multiple = m;
         }
@@ -355,7 +347,7 @@ std::size_t set_window(const StatementRows& st, std::size_t a, std::size_t b, do
 struct Trend {
   double median = 0.0;
   double noise = 0.0;
-  double cap_sd = kCapSd;
+  double cap_sd = 0.0;
   double period_days = 91.0;  // the line's spacing
 };
 
@@ -369,14 +361,14 @@ double cap_sd(const ShareFinding& f, const Trend& trend) {
 
 // The market cap's move: returns have fat tails, so the line's spread most of the
 // time and four times it now and then.
-double cap_log_pdf(double x, double mean, double sd) {
-  return log_add(std::log(1.0 - kCapTail) + normal_log_pdf(x, mean, sd),
-                 std::log(kCapTail) + normal_log_pdf(x, mean, 4.0 * sd));
+double cap_log_pdf(double x, double mean, double sd, const ShareModel& model) {
+  return log_add(std::log(1.0 - model.cap_tail) + normal_log_pdf(x, mean, sd),
+                 std::log(model.cap_tail) + normal_log_pdf(x, mean, 4.0 * sd));
 }
 
 // The line's market cap spread from period to period: robust, so the steps a fault
-// leaves do not widen it; kCapSd with too few periods to say.
-double line_cap_sd(const Series& s, const Line& line, std::size_t item) {
+// leaves do not widen it; the model's cap_sd with too few periods to say.
+double line_cap_sd(const Series& s, const Line& line, std::size_t item, const ShareModel& model) {
   const StatementRows& st = s.statements;
   std::vector<double> steps;
   for (std::size_t p = 1; p < line.rows.size(); ++p) {
@@ -388,13 +380,13 @@ double line_cap_sd(const Series& s, const Line& line, std::size_t item) {
     }
   }
   if (steps.size() < 4) {
-    return kCapSd;
+    return model.cap_sd;
   }
   const double median = median_of(steps);
   for (double& x : steps) {
     x = std::fabs(x - median);
   }
-  return std::max(kCapFloor, 1.4826 * median_of(steps));
+  return std::max(model.cap_floor, 1.4826 * median_of(steps));
 }
 
 // DQ921: one step of one item, a to b, put into the latest terms (step = log b / a),
@@ -404,6 +396,7 @@ double line_cap_sd(const Series& s, const Line& line, std::size_t item) {
 std::optional<ShareFinding> judge_step(const ShareContext& sc, std::size_t item, std::size_t a,
                                        std::size_t b, double step, double d, const Trend& trend,
                                        const std::optional<PairAt>& pair) {
+  const ShareModel& model = sc.settings.model.shares;
   const Series& s = sc.series;
   const StatementRows& st = s.statements;
   const double moved = step - trend.median;  // net of the count's steady issuance or buybacks
@@ -412,9 +405,9 @@ std::optional<ShareFinding> judge_step(const ShareContext& sc, std::size_t item,
   const std::size_t earlier = set_window(st, a, b, d, f);
   f.implied_raw = st.known_from[a] <= st.known_from[b] ? step : -step;
   double multiple = 0.0;
-  const double sd_ratio = ratio_sd(noise);
+  const double sd_ratio = ratio_sd(noise, model);
   const SplitAction* on_file = split_in(sc, f.window_from, f.window_to, d, sd_ratio, &multiple);
-  const Nearest near = nearest(d, sc.price, sd_ratio);
+  const Nearest near = nearest(d, sc.price, sd_ratio, model);
   if (!near.ratio && near.power == 0 && on_file == nullptr) {
     return std::nullopt;  // not a clean ratio: issuance or buybacks
   }
@@ -433,7 +426,7 @@ std::optional<ShareFinding> judge_step(const ShareContext& sc, std::size_t item,
     const auto den = static_cast<int>(on_file->denominator);
     f.ratio = (d > 0.0) == (num > den) ? SplitRatio{num, den} : SplitRatio{den, num};
   }
-  const SplitFit fit = split_fit(f.implied, s.close[earlier], sc.price, sd_ratio);
+  const SplitFit fit = split_fit(f.implied, s.close[earlier], sc.price, sd_ratio, model);
   f.split = fit.ratio;
   // With close: the implied market cap, the counts as stored times the raw close at
   // their knowledge dates, both in the terms of that date. A missing split leaves it
@@ -445,18 +438,20 @@ std::optional<ShareFinding> judge_step(const ShareContext& sc, std::size_t item,
     f.cap_step = cap;
   }
   const double sd = cap_sd(f, trend);
-  const double cap_moved = cap ? cap_log_pdf(*cap, step, sd) : 0.0;
-  const double cap_level = cap ? cap_log_pdf(*cap, trend.median, sd) : 0.0;
-  const double p_split = f.same_known ? 0.0 : missing_split_prior(f.window_from, f.window_to);
-  const double real = real_log_pdf(moved, noise);
+  const double cap_moved = cap ? cap_log_pdf(*cap, step, sd, model) : 0.0;
+  const double cap_level = cap ? cap_log_pdf(*cap, trend.median, sd, model) : 0.0;
+  const double p_split =
+      f.same_known ? 0.0 : missing_split_prior(f.window_from, f.window_to, model);
+  const double real = real_log_pdf(moved, noise, model);
   std::array<double, 4> log{};
-  log[0] = std::log(1.0 - p_split - kTermsPrior - kUnitPrior) + real + cap_moved;
+  log[0] = log_rest(1.0 - p_split - model.terms_prior - model.unit_prior) + real + cap_moved;
   log[1] = f.same_known ? kNegInf : std::log(p_split) + fit.ll + cap_level;
   log[2] = kNegInf;
   if (on_file != nullptr) {
-    log[2] = std::log(kTermsPrior) + normal_log_pdf(std::fabs(d), multiple, sd_ratio) + cap_moved;
+    log[2] =
+        std::log(model.terms_prior) + normal_log_pdf(std::fabs(d), multiple, sd_ratio) + cap_moved;
   }
-  log[3] = std::log(kUnitPrior) + near.power_ll + cap_moved;
+  log[3] = std::log(model.unit_prior) + near.power_ll + cap_moved;
   // The weighted average's place in its period: at the period's end for a split, a
   // filing in other terms, or (against the other count) a count stored at a power of
   // ten; anywhere between its start and end for an issuance. Against a weighted
@@ -468,8 +463,8 @@ std::optional<ShareFinding> judge_step(const ShareContext& sc, std::size_t item,
     const double at_end = normal_log_pdf(pair->position, 0.0, pair->sd);
     if (weighted_item) {
       const double y = pair->other_step - trend.median;
-      log[0] =
-          std::log(1.0 - p_split - kTermsPrior - kUnitPrior) + real_log_pdf(y, noise) + cap_moved;
+      log[0] = log_rest(1.0 - p_split - model.terms_prior - model.unit_prior) +
+               real_log_pdf(y, noise, model) + cap_moved;
     }
     log[0] += issued;
     log[1] += at_end;
@@ -561,6 +556,7 @@ Pairing pairing_of(const ShareContext& sc, const Line& line, const std::vector<d
 // DQ921: one item's steps along a line, put into the latest terms.
 void judge_steps(const ShareContext& sc, const Line& line, std::size_t item,
                  std::vector<ShareFinding>& out) {
+  const ShareModel& model = sc.settings.model.shares;
   const StatementRows& st = sc.series.statements;
   const std::size_t n = line.rows.size();
   std::vector<double> converted(n);
@@ -586,9 +582,9 @@ void judge_steps(const ShareContext& sc, const Line& line, std::size_t item,
     x = std::fabs(x - trend.median);
   }
   trend.noise = std::max(0.02, 1.4826 * median_of(steps));
-  trend.cap_sd = line_cap_sd(sc.series, line, item);
+  trend.cap_sd = line_cap_sd(sc.series, line, item, model);
   trend.period_days = line.type == PeriodType::kAnnual ? 365.0 : 91.0;
-  const double large = std::max(kMinStep, 5.0 * trend.noise);
+  const double large = std::max(model.least_step, 5.0 * trend.noise);
   const Pairing pairing = pairing_of(sc, line, converted);
   // The step back to the trend's line from before a step at p, within eight
   // periods: the periods between may be one error, seen going in and coming out.
@@ -603,9 +599,10 @@ void judge_steps(const ShareContext& sc, const Line& line, std::size_t item,
       }
       const auto periods = static_cast<double>(q - p + 1);
       const double off = std::log(converted[q] / converted[p - 1]) - trend.median * periods;
-      const bool back = (step > 0.0) != (d > 0.0) &&
-                        std::fabs(off) < std::min(0.5 * std::fabs(d),
-                                                  kSame + 2.0 * trend.noise * std::sqrt(periods));
+      const bool back =
+          (step > 0.0) != (d > 0.0) &&
+          std::fabs(off) <
+              std::min(0.5 * std::fabs(d), model.same + 2.0 * trend.noise * std::sqrt(periods));
       return back ? std::optional{q} : std::nullopt;
     }
     return std::nullopt;
@@ -649,7 +646,7 @@ void judge_steps(const ShareContext& sc, const Line& line, std::size_t item,
 // outstanding count dated weeks after the period, spread it.
 struct PairNorm {
   double offset = 0.0;
-  double sd = kPairSd;
+  double sd = 0.0;
 };
 
 // The log ratio of a period's weighted-average count (income row i, item w) to its
@@ -682,6 +679,7 @@ std::optional<double> outstanding_step(const ShareContext& sc, std::size_t a, st
 std::optional<ShareFinding> judge_pair(const ShareContext& sc, std::size_t i, std::size_t b,
                                        std::size_t w, std::size_t o, const PairNorm& norm,
                                        std::optional<double> outstanding_step) {
+  const ShareModel& model = sc.settings.model.shares;
   const Series& s = sc.series;
   const StatementRows& st = s.statements;
   const std::optional<double> ratio = pair_ratio(sc, i, b, w, o);
@@ -691,11 +689,11 @@ std::optional<ShareFinding> judge_pair(const ShareContext& sc, std::size_t i, st
   const double wv = st.items[w][i];
   const double ov = st.items[o][b];
   const double d = *ratio - norm.offset;  // off the pair's usual relation
-  if (std::fabs(d) < std::max(kMinStep, 5.0 * norm.sd)) {
+  if (std::fabs(d) < std::max(model.least_step, 5.0 * norm.sd)) {
     return std::nullopt;
   }
-  const double sd_ratio = ratio_sd(norm.sd);
-  const Nearest near = nearest(d, sc.price, sd_ratio);
+  const double sd_ratio = ratio_sd(norm.sd, model);
+  const Nearest near = nearest(d, sc.price, sd_ratio, model);
   if (!near.ratio && near.power == 0) {
     return std::nullopt;
   }
@@ -720,15 +718,16 @@ std::optional<ShareFinding> judge_pair(const ShareContext& sc, std::size_t i, st
   // d = log(w / o), so the window's orientation is income row against balance row.
   const std::size_t earlier = set_window(st, b, i, d, f);
   f.implied_raw = f.implied;
-  const SplitFit fit = split_fit(f.implied, s.close[earlier], sc.price, sd_ratio);
+  const SplitFit fit = split_fit(f.implied, s.close[earlier], sc.price, sd_ratio, model);
   f.split = fit.ratio;
-  const double p_split = f.same_known ? 0.0 : missing_split_prior(f.window_from, f.window_to);
+  const double p_split =
+      f.same_known ? 0.0 : missing_split_prior(f.window_from, f.window_to, model);
   // Real: the period's issuance between its average and its end, now and then an
   // offering or a merger.
   std::array<double, 4> log{};
   const double clean = log_add(near.ratio_ll, near.power_ll);
-  log[0] = std::log(1.0 - kMismatchPrior - p_split) + real_log_pdf(d, norm.sd);
-  log[1] = std::log(kMismatchPrior) + clean;
+  log[0] = log_rest(1.0 - model.period_prior - p_split) + real_log_pdf(d, norm.sd, model);
+  log[1] = std::log(model.period_prior) + clean;
   log[2] = f.same_known ? kNegInf : std::log(p_split) + fit.ll;
   log[3] = kNegInf;
   if (outstanding_step) {
@@ -738,13 +737,13 @@ std::optional<ShareFinding> judge_pair(const ShareContext& sc, std::size_t i, st
     // the two are apart; and where the outstanding count did not step, the average is
     // the wrong one.
     const double y = *outstanding_step;
-    const double stepped = real_log_pdf(y, norm.sd);
+    const double stepped = real_log_pdf(y, norm.sd, model);
     const double apart = normal_log_pdf(d + y, 0.0, norm.sd);  // d = -y
     const double between =
-        log_add(std::log(1.0 - kLargeIssuance) + uniform_normal_log_pdf(d, -y, 0.0, norm.sd),
-                std::log(kLargeIssuance) + large_log_pdf(d));
-    log[0] = std::log(1.0 - kMismatchPrior - p_split) + stepped + between;
-    log[1] = std::log(0.5 * kMismatchPrior) + clean + log_add(stepped, apart);
+        log_add(std::log(1.0 - model.large_share) + uniform_normal_log_pdf(d, -y, 0.0, norm.sd),
+                std::log(model.large_share) + large_log_pdf(d, model));
+    log[0] = log_rest(1.0 - model.period_prior - p_split) + stepped + between;
+    log[1] = std::log(0.5 * model.period_prior) + clean + log_add(stepped, apart);
     if (!f.same_known) {
       log[2] =
           std::log(p_split) + fit.ll + (st.known_from[i] >= st.known_from[b] ? stepped : apart);
@@ -794,6 +793,7 @@ void judge_pairs(const ShareContext& sc,
 void judge_mismatch(const ShareContext& sc, const std::vector<std::size_t>& view,
                     const std::vector<std::size_t>& weighted,
                     const std::vector<std::size_t>& outstanding, std::vector<ShareFinding>& out) {
+  const ShareModel& model = sc.settings.model.shares;
   const Series& s = sc.series;
   const StatementRows& st = s.statements;
   std::map<std::tuple<std::int32_t, int>, std::pair<std::size_t, std::size_t>> periods;
@@ -828,13 +828,13 @@ void judge_mismatch(const ShareContext& sc, const std::vector<std::size_t>& view
             ratios.push_back(*r);
           }
         }
-        PairNorm norm;
+        PairNorm norm{0.0, model.pair_sd};
         if (ratios.size() >= 4) {
           norm.offset = median_of(ratios);
           for (double& x : ratios) {
             x = std::fabs(x - norm.offset);
           }
-          norm.sd = std::max(kPairSd, 1.4826 * median_of(ratios));
+          norm.sd = std::max(model.pair_sd, 1.4826 * median_of(ratios));
         }
         judge_pairs(sc, pairs, type, w, o, norm, out);
       }
@@ -854,11 +854,10 @@ struct MissingSplit {
   int explains = 0;
 };
 
-// The tolerance on a fold: a split's ratio, widened by the count's own real steps.
-constexpr double kFoldMax = 0.2;
-
-bool explained_by(const ShareFinding& f, const MissingSplit& m) {
-  const double tolerance = std::min(kFoldMax, kSame + 2.0 * f.spread);
+// Whether a missing split explains a finding: its ratio, to within a tolerance widened
+// by the count's own real steps.
+bool explained_by(const ShareFinding& f, const MissingSplit& m, const ShareModel& model) {
+  const double tolerance = std::min(model.fold_most, model.same + 2.0 * f.spread);
   const double off =
       std::min(std::fabs(f.implied - m.implied), std::fabs(f.implied_raw - m.implied));
   return !f.same_known && off < tolerance &&
@@ -879,7 +878,7 @@ bool stored_wrong(const ShareFinding& f) {
 // it explains, DQ921's and DQ922's, fold into it. A step at the split's ratio inside
 // its window is the split's, whatever its own evidence says: it narrows the window,
 // and the finding is reported on the narrowest, with the likeliest's posterior.
-void fold_missing_splits(std::vector<ShareFinding>& findings) {
+void fold_missing_splits(std::vector<ShareFinding>& findings, const ShareModel& model) {
   std::vector<std::size_t> anchors;
   for (std::size_t k = 0; k < findings.size(); ++k) {
     const ShareFinding& f = findings[k];
@@ -907,7 +906,7 @@ void fold_missing_splits(std::vector<ShareFinding>& findings) {
     is_anchor[k] = true;
     const ShareFinding& f = findings[k];
     const auto it = std::find_if(splits.begin(), splits.end(),
-                                 [&](const MissingSplit& m) { return explained_by(f, m); });
+                                 [&](const MissingSplit& m) { return explained_by(f, m, model); });
     if (it == splits.end()) {
       splits.push_back({k, k, f.implied, f.window_from, f.window_to, 0});
     } else {
@@ -919,7 +918,7 @@ void fold_missing_splits(std::vector<ShareFinding>& findings) {
       continue;
     }
     const auto it = std::find_if(splits.begin(), splits.end(), [&](const MissingSplit& m) {
-      return explained_by(findings[k], m);
+      return explained_by(findings[k], m, model);
     });
     if (it != splits.end()) {
       join(k, *it);
@@ -1006,7 +1005,7 @@ StatementShareAnalysis analyze_statement_shares(const Series& series, const Stat
       }
     }
   }
-  fold_missing_splits(analysis.findings);
+  fold_missing_splits(analysis.findings, settings.model.shares);
   return analysis;
 }
 

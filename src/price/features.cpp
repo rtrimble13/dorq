@@ -11,29 +11,15 @@
 namespace dorq {
 namespace {
 
-// A return more than this many standard deviations from zero updates the
-// volatility estimate as if it were exactly this many.
-constexpr double kClip = 4.0;
-// The class prior counts as this many returns against the series' own.
-constexpr double kClassWeight = 10.0;
-// The volatility filters start from this many returns' worth of prior.
-constexpr double kPriorWeight = 10.0;
-// Beta: a series' own regression on the market, shrunk toward 1 (an ordinary
-// stock) by this many market-sized returns; locally, a discounted regression
-// either side of each bar (about 100 returns each way), shrunk toward the
-// series' own beta by as many.
-constexpr double kBetaPriorWeight = 20.0;
-constexpr double kBetaDiscount = 0.99;
-// Returns larger than this many robust standard deviations, or spanning more
-// sessions than kBetaMaxGap, say nothing about beta: a split, a bad print.
-constexpr double kBetaOutlier = 5.0;
+// A move spanning more sessions than this says nothing about beta. The other
+// constants are [price.model]'s (config/model.hpp).
 constexpr int kBetaMaxGap = 5;
 
 // Takes the market's move out of each return: ret[i] -= beta[i] * market[i], and y
 // follows. The market return of a bar is the market's move between the two bars'
 // dates (on or before each).
 void remove_market(PriceFeatures& f, const Series& series, const MarketSeries& market,
-                   double own_scale) {
+                   double own_scale, const PriceModel& model) {
   const std::size_t n = f.size();
   f.market.assign(n, 0.0);
   f.beta.assign(n, 0.0);
@@ -49,7 +35,8 @@ void remove_market(PriceFeatures& f, const Series& series, const MarketSeries& m
   double sxx = 0.0;
   std::size_t count = 0;
   for (std::size_t i = 1; i < n; ++i) {
-    const double limit = kBetaOutlier * own_scale * std::sqrt(static_cast<double>(f.elapsed[i]));
+    const double limit =
+        model.beta_outlier * own_scale * std::sqrt(static_cast<double>(f.elapsed[i]));
     usable[i] = f.market[i] != 0.0 && f.elapsed[i] <= kBetaMaxGap &&
                 (!(own_scale > 0.0) || std::fabs(f.ret[i]) <= limit);
     if (usable[i]) {
@@ -63,7 +50,7 @@ void remove_market(PriceFeatures& f, const Series& series, const MarketSeries& m
     f.beta.clear();
     return;
   }
-  const double prior = kBetaPriorWeight * sxx / static_cast<double>(count);
+  const double prior = model.beta_weight * sxx / static_cast<double>(count);
   const double own_beta = (sxy + prior * 1.0) / (sxx + prior);
   // Discounted sums from the left (returns 1..i-1) and the right (i+1..n-1).
   std::vector<double> left_xy(n, 0.0);
@@ -73,8 +60,8 @@ void remove_market(PriceFeatures& f, const Series& series, const MarketSeries& m
   for (std::size_t i = 1; i < n; ++i) {
     left_xy[i] = xy;
     left_xx[i] = xx;
-    xy *= kBetaDiscount;
-    xx *= kBetaDiscount;
+    xy *= model.beta_discount;
+    xx *= model.beta_discount;
     if (usable[i]) {
       xy += f.ret[i] * f.market[i];
       xx += f.market[i] * f.market[i];
@@ -84,8 +71,8 @@ void remove_market(PriceFeatures& f, const Series& series, const MarketSeries& m
   xx = 0.0;
   for (std::size_t i = n; i-- > 1;) {
     f.beta[i] = (left_xy[i] + xy + prior * own_beta) / (left_xx[i] + xx + prior);
-    xy *= kBetaDiscount;
-    xx *= kBetaDiscount;
+    xy *= model.beta_discount;
+    xx *= model.beta_discount;
     if (usable[i]) {
       xy += f.ret[i] * f.market[i];
       xx += f.market[i] * f.market[i];
@@ -110,23 +97,26 @@ bool uses_log_scale(const Series& series, Transform transform) noexcept {
                       [](double value) { return std::isfinite(value) && value <= 0.0; });
 }
 
-double class_volatility(double median_price, double median_dollar_volume) noexcept {
-  double sigma = 0.02;
+double class_volatility(double median_price, double median_dollar_volume,
+                        const PriceModel& model) noexcept {
+  const auto& levels = model.class_volatility;
+  double sigma = levels[3];
   if (median_price < 1.0) {
-    sigma = 0.08;
+    sigma = levels[0];
   } else if (median_price < 5.0) {
-    sigma = 0.045;
+    sigma = levels[1];
   } else if (median_price < 20.0) {
-    sigma = 0.03;
+    sigma = levels[2];
   }
   if (std::isfinite(median_dollar_volume) && median_dollar_volume < 1e5) {
-    sigma *= 1.5;
+    sigma *= model.thin_volatility;
   }
   return sigma;
 }
 
 PriceFeatures compute_price_features(const Series& series, const Calendar& calendar,
                                      const PriceSettings& settings, const MarketSeries* market) {
+  const PriceModel& model = settings.model.price;
   PriceFeatures f;
   f.log_scale = uses_log_scale(series, settings.transform);
   const auto scaled_value = [&f](double value) { return f.log_scale ? std::log(value) : value; };
@@ -170,7 +160,7 @@ PriceFeatures compute_price_features(const Series& series, const Calendar& calen
   f.median_price = stats::median(prices);
   f.median_volume =
       volumes.empty() ? std::numeric_limits<double>::quiet_NaN() : stats::median(volumes);
-  f.class_volatility = class_volatility(f.median_price, f.median_volume * f.median_price);
+  f.class_volatility = class_volatility(f.median_price, f.median_volume * f.median_price, model);
 
   // Empirical Bayes within the series: its own robust scale (the MAD of its
   // returns per session), pulled toward the class by the class prior's weight.
@@ -185,7 +175,7 @@ PriceFeatures compute_price_features(const Series& series, const Calendar& calen
   scale_returns();
   double own = stats::mad(scaled);
   if (market != nullptr && f.log_scale) {
-    remove_market(f, series, *market, own);
+    remove_market(f, series, *market, own, model);
     scale_returns();
     own = stats::mad(scaled);
   }
@@ -206,23 +196,23 @@ PriceFeatures compute_price_features(const Series& series, const Calendar& calen
   double variance = f.class_volatility * f.class_volatility;
   if (std::isfinite(own) && own > 0.0) {
     const auto count = static_cast<double>(scaled.size());
-    variance = (count * own * own + kClassWeight * variance) / (count + kClassWeight);
+    variance = (count * own * own + model.class_weight * variance) / (count + model.class_weight);
   }
   f.prior_volatility = std::sqrt(variance);
 
-  const stats::DiscountedNig prior = stats::DiscountedNig::prior(variance, kPriorWeight);
+  const stats::DiscountedNig prior = stats::DiscountedNig::prior(variance, model.start_weight);
   const double discount = settings.volatility_discount;
   f.forward.assign(n, prior);
   f.backward.assign(n, prior);
   stats::DiscountedNig state = prior;
   for (std::size_t i = 1; i < n; ++i) {
     f.forward[i] = state;
-    state.update(scaled[i - 1], discount, kClip);
+    state.update(scaled[i - 1], discount, model.clip);
   }
   state = prior;
   for (std::size_t i = n; i-- > 1;) {
     f.backward[i] = state;
-    state.update(scaled[i - 1], discount, kClip);
+    state.update(scaled[i - 1], discount, model.clip);
   }
   f.backward[0] = state;
   return f;

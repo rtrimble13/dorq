@@ -65,7 +65,9 @@ Lines and JSON arrays, and reports in five formats. It runs:
 history: fafnir's own repair decisions ([doc/calibration.md](doc/calibration.md),
 [doc/labels.md](doc/labels.md)). On statements it fits the value, identity and
 filing-date models' priors and a `p_error` map per sub-family to fafnir's statement
-labels: SF1's corrections and the flags closed on the filing. [dorq-eval](tools/eval/README.md) reports
+labels: SF1's corrections and the flags closed on the filing. With `--constants` it
+fits the models' own constants too, which are all settings
+([doc/constants.md](doc/constants.md)). [dorq-eval](tools/eval/README.md) reports
 precision, recall, calibration and precision@k against labels. Sampled labels
 carry a weight, and dorq-eval and `dorq calibrate` honour it: dorq-eval's estimates
 come with 95% intervals, and it compares two engines' recall on one label set with
@@ -244,7 +246,7 @@ archive, plus a `SHA256SUMS` file:
 | `dorq-<version>-linux-x86_64.tar.gz` | Linux x86-64 with glibc 2.39 or newer (Ubuntu 24.04+). The C++ runtime is linked in |
 
 ```bash
-version=0.27.0
+version=0.28.0
 curl -LO "https://github.com/rtrimble13/dorq/releases/download/v${version}/dorq-${version}-linux-x86_64.tar.gz"
 curl -LO "https://github.com/rtrimble13/dorq/releases/download/v${version}/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
@@ -269,7 +271,7 @@ Clang 18+).
 ```bash
 sudo apt-get install -y build-essential cmake ninja-build git
 git clone https://github.com/rtrimble13/dorq.git && cd dorq
-git checkout v0.27.0                       # or stay on main for the latest
+git checkout v0.28.0                       # or stay on main for the latest
 cmake --workflow --preset release          # configure, build, run the tests
 sudo cmake --install build/release --prefix /opt/dorq
 /opt/dorq/bin/dorq version                 # names the commit it was built from

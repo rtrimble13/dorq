@@ -7,7 +7,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
+#include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -180,6 +183,62 @@ std::vector<std::pair<double, double>> read_p_error_map(const toml::node& node,
   return knots;
 }
 
+// A [*.model] table (DE-35): the constants of `Models`, its groups' tables within it.
+template <class Models>
+ConstantsPatch read_constants(const toml::table& table, const std::string& where,
+                              const std::string& prefix) {
+  struct Known {
+    std::size_t count = 0;
+    ConstantSpan span;
+  };
+  std::map<std::string, Known, std::less<>> known;
+  std::set<std::string, std::less<>> tables;
+  const Models defaults;
+  each_constant(defaults, [&](std::string_view group, std::string_view key,
+                              std::span<const double> values, ConstantSpan span) {
+    known[constant_name(group, key)] = {values.size(), span};
+    tables.emplace(group);
+  });
+  ConstantsPatch patch;
+  const auto read = [&](const toml::table& from, const std::string& group) {
+    const std::string at = group.empty() ? prefix : prefix + "." + group;
+    for (const auto& [key_node, node] : from) {
+      const std::string path = key_path(at, key_node.str());
+      if (group.empty() && !key_node.str().empty() && tables.contains(key_node.str())) {
+        continue;  // a group's table, read below
+      }
+      const std::string name = constant_name(group, key_node.str());
+      const auto it = known.find(name);
+      if (it == known.end()) {
+        fail(where, node, "unknown key \"" + path + "\"");
+      }
+      const auto& [count, span] = it->second;
+      std::vector<double> values;
+      if (count == 1) {
+        values.push_back(read_double(node, where, path, span.low, span.high));
+      } else {
+        const auto* array = node.as_array();
+        if (array == nullptr || array->size() != count) {
+          fail(where, node,
+               "\"" + path + "\" must be a list of " + std::to_string(count) + " numbers");
+        }
+        for (const toml::node& item : *array) {
+          values.push_back(read_double(item, where, path, span.low, span.high));
+        }
+      }
+      patch[name] = std::move(values);
+    }
+  };
+  read(table, "");
+  for (const auto& [key_node, node] : table) {
+    const std::string group{key_node.str()};
+    if (!group.empty() && tables.contains(group)) {
+      read(read_table(node, where, key_path(prefix, group)), group);
+    }
+  }
+  return patch;
+}
+
 IntegrityPatch read_integrity(const toml::table& table, const std::string& where,
                               const std::string& prefix) {
   IntegrityPatch patch;
@@ -247,6 +306,11 @@ CoveragePatch read_coverage(const toml::table& table, const std::string& where,
       patch.sparse_density = read_double(node, where, path, 0.0, 1.0);
     } else if (key == "publication_lag") {
       patch.publication_lag = read_int(node, where, path, 0, 100);
+    } else if (key == "model") {
+      patch.model = read_constants<CoverageModels>(read_table(node, where, path), where, path);
+    } else if (global != nullptr && key == "cohort_model") {
+      apply_constants(read_constants<CohortModels>(read_table(node, where, path), where, path),
+                      global->cohort.model);
     } else if (global != nullptr && key == "report") {
       const std::string report = read_string(node, where, path);
       if (report == "run") {
@@ -361,6 +425,8 @@ void read_price(const toml::table& table, const std::string& where, const std::s
       patch.source_seam_bf = read_double(node, where, path, 1e-6, 1e6);
     } else if (key == "source_era_bf") {
       patch.source_era_bf = read_double(node, where, path, 1e-6, 1e6);
+    } else if (key == "model") {
+      patch.model = read_constants<PriceModels>(read_table(node, where, path), where, path);
     } else {
       fail(where, node, "unknown key \"" + path + "\"");
     }
@@ -424,6 +490,9 @@ void read_priors(const toml::table& table, const std::string& where, const std::
   }
 }
 
+void read_statements(const toml::table& table, const std::string& where, const std::string& prefix,
+                     StatementSettings& settings, StatementPatch* patch);
+
 Profile read_profile(std::string name, const toml::table& table, const std::string& where) {
   Profile profile;
   profile.name = std::move(name);
@@ -484,6 +553,9 @@ Profile read_profile(std::string name, const toml::table& table, const std::stri
       read_price(read_table(node, where, path), where, path, profile.price);
     } else if (key == "priors") {
       read_priors(read_table(node, where, path), where, path, profile.price);
+    } else if (key == "statements") {
+      read_statements(read_table(node, where, path), where, path, profile.statements.values,
+                      &profile.statements);
     } else {
       fail(where, node, "unknown key \"" + path + "\"");
     }
@@ -643,10 +715,16 @@ std::pair<int, int> read_spacing(const toml::node& node, const std::string& wher
 // [statements.priors]. The three error priors leave real_change the rest, so they
 // sum to less than 1.
 void read_statement_priors(const toml::table& table, const std::string& where,
-                           StatementPriors& priors) {
+                           const std::string& prefix, StatementPriors& priors,
+                           StatementPatch* patch) {
   for (const auto& [key_node, node] : table) {
     const std::string_view key = key_node.str();
-    const std::string path = key_path("statements.priors", key);
+    const std::string path = key_path(prefix, key);
+    if (patch != nullptr) {
+      patch->keys.insert("priors." + std::string{key == "identity_reclassification"
+                                                     ? "identity_version_error"
+                                                     : key});
+    }
     if (key == "bad_value" || key == "unit_error" || key == "sign_error") {
       const double p = read_double(node, where, path, 1e-6, 0.5);
       double* target = &priors.sign_error;
@@ -752,31 +830,40 @@ void read_statement_calibration(const toml::table& table, const std::string& whe
   }
 }
 
-void read_statements(const toml::table& table, const std::string& where, Config& config) {
-  StatementSettings& settings = config.statements;
+// By name: a file adds identities to those it includes, or replaces them.
+void read_identities(const toml::table& table, const std::string& where, const std::string& path,
+                     std::vector<Identity>& identities) {
+  for (const auto& [name_node, equation] : table) {
+    const std::string name_path = key_path(path, name_node.str());
+    Identity identity;
+    identity.name = std::string{name_node.str()};
+    if (const std::string error = parse_identity(read_string(equation, where, name_path), identity);
+        !error.empty()) {
+      std::string message = "\"" + name_path;
+      message += "\": ";
+      message += error;
+      fail(where, equation, message);
+    }
+    std::erase_if(identities,
+                  [&identity](const Identity& old) { return old.name == identity.name; });
+    identities.push_back(std::move(identity));
+  }
+  std::sort(identities.begin(), identities.end(),
+            [](const Identity& a, const Identity& b) { return a.name < b.name; });
+}
+
+// Reads [statements] keys into `settings`. For a profile's table, `patch` is what
+// holds them: it notes the keys set, and takes no calibration, which is the input's.
+void read_statements(const toml::table& table, const std::string& where, const std::string& prefix,
+                     StatementSettings& settings, StatementPatch* patch) {
   for (const auto& [key_node, node] : table) {
     const std::string_view key = key_node.str();
-    const std::string path = key_path("statements", key);
+    const std::string path = key_path(prefix, key);
+    if (patch != nullptr && key != "priors" && key != "model") {
+      patch->keys.emplace(key);
+    }
     if (key == "identities") {
-      // By name: a file adds identities to those it includes, or replaces them.
-      for (const auto& [name_node, equation] : read_table(node, where, path)) {
-        const std::string name_path = key_path(path, name_node.str());
-        Identity identity;
-        identity.name = std::string{name_node.str()};
-        if (const std::string error =
-                parse_identity(read_string(equation, where, name_path), identity);
-            !error.empty()) {
-          std::string message = "\"" + name_path;
-          message += "\": ";
-          message += error;
-          fail(where, equation, message);
-        }
-        std::erase_if(settings.identities,
-                      [&identity](const Identity& old) { return old.name == identity.name; });
-        settings.identities.push_back(std::move(identity));
-      }
-      std::sort(settings.identities.begin(), settings.identities.end(),
-                [](const Identity& a, const Identity& b) { return a.name < b.name; });
+      read_identities(read_table(node, where, path), where, path, settings.identities);
     } else if (key == "nonnegative") {
       settings.nonnegative = read_string_list(node, where, path);
     } else if (key == "never_absent") {
@@ -856,8 +943,15 @@ void read_statements(const toml::table& table, const std::string& where, Config&
     } else if (key == "chronic_warn_share") {
       settings.chronic_warn_share = read_double(node, where, path, 0.0, 1e6);
     } else if (key == "priors") {
-      read_statement_priors(read_table(node, where, path), where, settings.priors);
-    } else if (key == "calibration") {
+      read_statement_priors(read_table(node, where, path), where, path, settings.priors, patch);
+    } else if (key == "model") {
+      const ConstantsPatch model =
+          read_constants<StatementModels>(read_table(node, where, path), where, path);
+      apply_constants(model, settings.model);
+      if (patch != nullptr) {
+        patch->model = model;
+      }
+    } else if (key == "calibration" && patch == nullptr) {
       read_statement_calibration(read_table(node, where, path), where, settings.calibration);
     } else {
       fail(where, node, "unknown key \"" + path + "\"");
@@ -940,7 +1034,7 @@ void read_root(const toml::table& root, const std::string& where, Config& config
     } else if (key == "calibration") {
       read_calibration(read_table(node, where, key), where, config);
     } else if (key == "statements") {
-      read_statements(read_table(node, where, key), where, config);
+      read_statements(read_table(node, where, key), where, key, config.statements, nullptr);
     } else if (key == "include") {
       // Read by load_config before the rest of the file.
     } else if (key == "profiles") {
@@ -1020,6 +1114,43 @@ std::string toml_key(std::string_view name) {
   std::string out;
   append_toml_string(out, name);
   return out;
+}
+
+// The constants of `models` that `patch` names, as TOML tables under `section`.
+template <class Models>
+void append_constants(std::string& out, std::string_view section, const ConstantsPatch& patch) {
+  std::string_view open;
+  bool any = false;
+  const Models order;
+  each_constant(order, [&](std::string_view table, std::string_view key, std::span<const double>,
+                           ConstantSpan) {
+    const auto it = patch.find(constant_name(table, key));
+    if (it == patch.end()) {
+      return;
+    }
+    if (!any || open != table) {
+      out += "\n[";
+      out += section;
+      if (!table.empty()) {
+        out += '.';
+        out += table;
+      }
+      out += "]\n";
+      open = table;
+      any = true;
+    }
+    out += toml_key(key) + " = ";
+    const std::vector<double>& values = it->second;
+    if (values.size() == 1) {
+      out += format_number(values.front());
+    } else {
+      for (std::size_t i = 0; i < values.size(); ++i) {
+        out += (i == 0 ? "[" : ", ") + format_number(values[i]);
+      }
+      out += ']';
+    }
+    out += '\n';
+  });
 }
 
 void append_integrity_patch(std::string& out, const IntegrityPatch& patch) {
@@ -1249,64 +1380,55 @@ void append_priors_patch(std::string& out, const PricePatch& patch) {
   append_number(out, "dividend_slip", patch.dividend_slip);
 }
 
-// DE-11's [statements] keys, each left out of config_hash at its default.
-void append_break_settings(std::string& out, const StatementSettings& settings, bool all_sections) {
-  const StatementSettings defaults;
-  if (all_sections || settings.break_rate != defaults.break_rate) {
-    out += "\nbreak_rate = " + format_number(settings.break_rate);
-  }
-  if (all_sections || settings.break_rate_strength != defaults.break_rate_strength) {
-    out += "\nbreak_rate_strength = " + format_number(settings.break_rate_strength);
-  }
-  if (all_sections || settings.unexplained_is_error != defaults.unexplained_is_error) {
-    out += std::string{"\nunexplained_is_error = "} +
-           (settings.unexplained_is_error ? "true" : "false");
-  }
-  if (all_sections || settings.chronic_share != defaults.chronic_share) {
-    out += "\nchronic_share = " + format_number(settings.chronic_share);
-  }
-  if (all_sections || settings.chronic_min_periods != defaults.chronic_min_periods) {
-    out += "\nchronic_min_periods = " + std::to_string(settings.chronic_min_periods);
-  }
-  if (all_sections || settings.chronic_warn_share != defaults.chronic_warn_share) {
-    out += "\nchronic_warn_share = " + format_number(settings.chronic_warn_share);
-  }
-}
-
-void append_statements(std::string& out, const StatementSettings& settings, bool all_sections) {
-  out += "\n[statements]\nidentity_share = " + format_number(settings.identity_share);
-  out += "\ntie_floor = " + format_number(settings.tie_floor);
-  out += "\ncash_tie_share = " + format_number(settings.cash_tie_share);
-  out += "\nquarter_spacing = [" + std::to_string(settings.quarter_spacing.first) + ", " +
-         std::to_string(settings.quarter_spacing.second) + "]";
-  out += "\nyear_spacing = [" + std::to_string(settings.year_spacing.first) + ", " +
-         std::to_string(settings.year_spacing.second) + "]";
-  out += "\ncoverage_floor = \"" + settings.coverage_floor.to_string() + "\"";
-  out += "\nrestricted_cash_from = \"" + settings.restricted_cash_from.to_string() + "\"";
-  out += "\nrestricted_cash_share = " + format_number(settings.restricted_cash_share);
-  out += "\ncash_tie = ";
-  append_toml_list(out, settings.cash_tie);
-  out += "\nnonnegative = ";
-  append_toml_list(out, settings.nonnegative);
-  out += "\nnever_absent = ";
-  append_toml_list(out, settings.never_absent);
-  out += "\nnull_is_zero = ";
-  append_toml_list(out, settings.null_is_zero);
+// [statements]' own keys, in the order config show writes them: "key = value". The
+// first kAlwaysHashed are in every config_hash; the others, added since, only where
+// they are not at their defaults.
+constexpr std::size_t kAlwaysHashed = 13;
+std::vector<std::pair<std::string_view, std::string>> statement_lines(
+    const StatementSettings& settings) {
+  const auto list = [](const std::vector<std::string>& items) {
+    std::string out;
+    append_toml_list(out, items);
+    return out;
+  };
+  const auto spacing = [](const std::pair<int, int>& days) {
+    return "[" + std::to_string(days.first) + ", " + std::to_string(days.second) + "]";
+  };
   std::vector<std::string> bounds;
   bounds.reserve(settings.bounds.size());
   for (const ItemBound& bound : settings.bounds) {
     bounds.push_back(bound.to_string());
   }
-  out += "\nbounds = ";
-  append_toml_list(out, bounds);
-  // Left out of config_hash at its default, as [statements.priors] is.
-  if (all_sections || settings.copy_min_items != StatementSettings{}.copy_min_items) {
-    out += "\ncopy_min_items = " + std::to_string(settings.copy_min_items);
-  }
-  append_break_settings(out, settings, all_sections);
-  out += "\n";
+  return {
+      {"identity_share", format_number(settings.identity_share)},
+      {"tie_floor", format_number(settings.tie_floor)},
+      {"cash_tie_share", format_number(settings.cash_tie_share)},
+      {"quarter_spacing", spacing(settings.quarter_spacing)},
+      {"year_spacing", spacing(settings.year_spacing)},
+      {"coverage_floor", "\"" + settings.coverage_floor.to_string() + "\""},
+      {"restricted_cash_from", "\"" + settings.restricted_cash_from.to_string() + "\""},
+      {"restricted_cash_share", format_number(settings.restricted_cash_share)},
+      {"cash_tie", list(settings.cash_tie)},
+      {"nonnegative", list(settings.nonnegative)},
+      {"never_absent", list(settings.never_absent)},
+      {"null_is_zero", list(settings.null_is_zero)},
+      {"bounds", list(bounds)},
+      {"copy_min_items", std::to_string(settings.copy_min_items)},
+      {"break_rate", format_number(settings.break_rate)},
+      {"break_rate_strength", format_number(settings.break_rate_strength)},
+      {"unexplained_is_error", settings.unexplained_is_error ? "true" : "false"},
+      {"chronic_share", format_number(settings.chronic_share)},
+      {"chronic_min_periods", std::to_string(settings.chronic_min_periods)},
+      {"chronic_warn_share", format_number(settings.chronic_warn_share)},
+  };
+}
+
+// [statements]' tables by name, under `section`: the identities, what explains their
+// gaps, and the break rates.
+void append_statement_names(std::string& out, const std::string& section,
+                            const StatementSettings& settings) {
   if (!settings.identities.empty()) {
-    out += "\n[statements.identities]\n";
+    out += "\n[" + section + ".identities]\n";
     for (const Identity& identity : settings.identities) {
       out += toml_key(identity.name) + " = ";
       append_toml_string(out, identity.to_string());
@@ -1314,7 +1436,7 @@ void append_statements(std::string& out, const StatementSettings& settings, bool
     }
   }
   if (!settings.explained_by.empty()) {
-    out += "\n[statements.explained_by]\n";
+    out += "\n[" + section + ".explained_by]\n";
     for (const auto& [name, items] : settings.explained_by) {
       out += toml_key(name) + " = ";
       append_toml_list(out, items);
@@ -1322,11 +1444,68 @@ void append_statements(std::string& out, const StatementSettings& settings, bool
     }
   }
   if (!settings.break_rates.empty()) {
-    out += "\n[statements.break_rates]\n";
+    out += "\n[" + section + ".break_rates]\n";
     for (const auto& [name, rate] : settings.break_rates) {
       out += toml_key(name) + " = " + format_number(rate) + "\n";
     }
   }
+}
+
+// [statements.priors]' keys, in order.
+constexpr std::array<std::pair<std::string_view, double StatementPriors::*>, 16> kStatementPriors{{
+    {"bad_value", &StatementPriors::bad_value},
+    {"unit_error", &StatementPriors::unit_error},
+    {"sign_error", &StatementPriors::sign_error},
+    {"flow_scale", &StatementPriors::flow_scale},
+    {"stock_scale", &StatementPriors::stock_scale},
+    {"prior_weight", &StatementPriors::prior_weight},
+    {"identity_structural", &StatementPriors::identity_structural},
+    {"identity_version_error", &StatementPriors::identity_version_error},
+    {"identity_field_error", &StatementPriors::identity_field_error},
+    {"identity_unexplained", &StatementPriors::identity_unexplained},
+    {"filing_late", &StatementPriors::filing_late},
+    {"filing_early", &StatementPriors::filing_early},
+    {"filing_amendment", &StatementPriors::filing_amendment},
+    {"period_missing", &StatementPriors::period_missing},
+    {"period_annual_only", &StatementPriors::period_annual_only},
+    {"period_cadence", &StatementPriors::period_cadence},
+}};
+
+// What a profile's [statements] sets.
+void append_statement_patch(std::string& out, const std::string& section,
+                            const StatementPatch& patch) {
+  std::string own;
+  for (const auto& [key, value] : statement_lines(patch.values)) {
+    if (patch.keys.contains(key)) {
+      own += std::string{key} + " = " + value + "\n";
+    }
+  }
+  if (!own.empty()) {
+    out += "\n[" + section + "]\n" + own;
+  }
+  append_statement_names(out, section, patch.values);
+  std::string priors;
+  for (const auto& [key, member] : kStatementPriors) {
+    if (patch.keys.contains("priors." + std::string{key})) {
+      priors += std::string{key} + " = " + format_number(patch.values.priors.*member) + "\n";
+    }
+  }
+  if (!priors.empty()) {
+    out += "\n[" + section + ".priors]\n" + priors;
+  }
+  append_constants<StatementModels>(out, section + ".model", patch.model);
+}
+
+void append_statements(std::string& out, const StatementSettings& settings, bool all_sections) {
+  out += "\n[statements]\n";
+  const auto lines = statement_lines(settings);
+  const auto defaults = statement_lines({});
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    if (all_sections || i < kAlwaysHashed || lines[i] != defaults[i]) {
+      out += std::string{lines[i].first} + " = " + lines[i].second + "\n";
+    }
+  }
+  append_statement_names(out, "statements", settings);
   // Left out of config_hash where they hold their defaults, so the release that
   // added them changed no hash.
   if (all_sections || settings.priors != StatementPriors{}) {
@@ -1367,6 +1546,8 @@ void append_statements(std::string& out, const StatementSettings& settings, bool
     }
     out += "\n";
   }
+  append_constants<StatementModels>(out, "statements.model",
+                                    constants_patch(settings.model, {}, all_sections));
   if (all_sections || !settings.calibration.empty()) {
     const StatementCalibration& c = settings.calibration;
     out += "\n[statements.calibration]\nversion = ";
@@ -1545,6 +1726,7 @@ void CoveragePatch::apply_to(CoverageSettings& settings) const {
   if (publication_lag) {
     settings.publication_lag = *publication_lag;
   }
+  apply_constants(model, settings.model);
 }
 
 void PricePatch::apply_to(PriceSettings& settings) const {
@@ -1595,6 +1777,53 @@ void PricePatch::apply_to(PriceSettings& settings) const {
   set(settings.seam_tail_prob, seam_tail_prob);
   set(settings.source_seam_bf, source_seam_bf);
   set(settings.source_era_bf, source_era_bf);
+  apply_constants(model, settings.model);
+}
+
+void StatementPatch::apply_to(StatementSettings& settings) const {
+  const auto set = [this](std::string_view key, auto& target, const auto& value) {
+    if (keys.contains(key)) {
+      target = value;
+    }
+  };
+  // Lists of named entries, each sorted by name.
+  const auto merge = [](auto& target, const auto& entries, const auto& name) {
+    for (const auto& entry : entries) {
+      std::erase_if(target, [&](const auto& old) { return name(old) == name(entry); });
+      target.push_back(entry);
+    }
+    std::sort(target.begin(), target.end(),
+              [&name](const auto& a, const auto& b) { return name(a) < name(b); });
+  };
+  const auto first = [](const auto& entry) -> const std::string& { return entry.first; };
+  merge(settings.identities, values.identities,
+        [](const Identity& identity) -> const std::string& { return identity.name; });
+  merge(settings.explained_by, values.explained_by, first);
+  merge(settings.break_rates, values.break_rates, first);
+  set("nonnegative", settings.nonnegative, values.nonnegative);
+  set("never_absent", settings.never_absent, values.never_absent);
+  set("null_is_zero", settings.null_is_zero, values.null_is_zero);
+  set("bounds", settings.bounds, values.bounds);
+  set("identity_share", settings.identity_share, values.identity_share);
+  set("tie_floor", settings.tie_floor, values.tie_floor);
+  set("cash_tie_share", settings.cash_tie_share, values.cash_tie_share);
+  set("quarter_spacing", settings.quarter_spacing, values.quarter_spacing);
+  set("year_spacing", settings.year_spacing, values.year_spacing);
+  set("coverage_floor", settings.coverage_floor, values.coverage_floor);
+  set("restricted_cash_from", settings.restricted_cash_from, values.restricted_cash_from);
+  set("restricted_cash_share", settings.restricted_cash_share, values.restricted_cash_share);
+  set("cash_tie", settings.cash_tie, values.cash_tie);
+  set("copy_min_items", settings.copy_min_items, values.copy_min_items);
+  set("break_rate", settings.break_rate, values.break_rate);
+  set("break_rate_strength", settings.break_rate_strength, values.break_rate_strength);
+  set("unexplained_is_error", settings.unexplained_is_error, values.unexplained_is_error);
+  set("chronic_share", settings.chronic_share, values.chronic_share);
+  set("chronic_min_periods", settings.chronic_min_periods, values.chronic_min_periods);
+  set("chronic_warn_share", settings.chronic_warn_share, values.chronic_warn_share);
+  for (const auto& [key, member] : kStatementPriors) {
+    set("priors." + std::string{key}, settings.priors.*member, values.priors.*member);
+  }
+  apply_constants(model, settings.model);
 }
 
 std::optional<Transform> parse_transform(std::string_view text) noexcept {
@@ -2036,6 +2265,49 @@ void read_config_file(const fs::path& path, Config& config, int depth) {
 
 }  // namespace
 
+namespace {
+
+// A profile's error priors are checked with the ones it leaves alone: whichever
+// profiles match a series, the most each prior can be leaves the rest (real_change, an
+// ordinary filing) something.
+void check_profile_priors(const Config& config, const std::string& where) {
+  using Prior = double StatementPriors::*;
+  struct Group {
+    const char* names = nullptr;
+    std::array<std::pair<const char*, Prior>, 3> priors{};
+  };
+  const std::array<Group, 2> groups{{
+      {"bad_value, unit_error and sign_error",
+       {{{"priors.bad_value", &StatementPriors::bad_value},
+         {"priors.unit_error", &StatementPriors::unit_error},
+         {"priors.sign_error", &StatementPriors::sign_error}}}},
+      {"filing_late, filing_early and filing_amendment",
+       {{{"priors.filing_late", &StatementPriors::filing_late},
+         {"priors.filing_early", &StatementPriors::filing_early},
+         {"priors.filing_amendment", &StatementPriors::filing_amendment}}}},
+  }};
+  for (const Group& group : groups) {
+    double sum = 0.0;
+    bool set = false;
+    for (const auto& [key, prior] : group.priors) {
+      double most = config.statements.priors.*prior;
+      for (const Profile& profile : config.profiles) {
+        if (profile.statements.keys.contains(key)) {
+          most = std::max(most, profile.statements.values.priors.*prior);
+          set = true;
+        }
+      }
+      sum += most;
+    }
+    if (set && sum >= 0.95) {
+      throw ConfigError(where + ": the profiles' statements.priors: " + group.names +
+                        " must sum to less than 0.95 whichever profiles match");
+    }
+  }
+}
+
+}  // namespace
+
 Config parse_config(std::string_view text, const std::string& name, bool is_pyproject) {
   const toml::table doc = parse_toml(text, name);
   Config config;
@@ -2055,12 +2327,14 @@ Config parse_config(std::string_view text, const std::string& name, bool is_pypr
   } else if (!is_pyproject) {
     read_root(doc, name, config);
   }
+  check_profile_priors(config, name);
   return config;
 }
 
 Config load_config(const fs::path& path) {
   Config config;
   read_config_file(path, config, 0);
+  check_profile_priors(config, path.string());
   config.source = path;
   return config;
 }
@@ -2118,6 +2392,11 @@ std::string render(const Config& config, bool all_sections) {
   if (all_sections || config.cohort.thin_day_sd != cohort_defaults.thin_day_sd) {
     out += "cohort_thin_day_sd = " + format_number(config.cohort.thin_day_sd) + "\n";
   }
+  // DE-35's constants, each left out of config_hash at its default.
+  append_constants<CoverageModels>(out, "coverage.model",
+                                   constants_patch(config.coverage.model, {}, all_sections));
+  append_constants<CohortModels>(out, "coverage.cohort_model",
+                                 constants_patch(config.cohort.model, {}, all_sections));
 
   PricePatch price = full_patch(config.price);
   // DE-13's settings are left out of config_hash where they hold their defaults,
@@ -2151,6 +2430,8 @@ std::string render(const Config& config, bool all_sections) {
   }
   out += "\n[price]\n";
   append_price_patch(out, price);
+  append_constants<PriceModels>(out, "price.model",
+                                constants_patch(config.price.model, {}, all_sections));
   out += "\n[priors]\n";
   append_priors_patch(out, price);
 
@@ -2255,6 +2536,7 @@ std::string render(const Config& config, bool all_sections) {
       out += ".coverage]\n";
       out += coverage;
     }
+    append_constants<CoverageModels>(out, section + ".coverage.model", profile.coverage.model);
     std::string price_keys;
     append_price_patch(price_keys, profile.price);
     if (!price_keys.empty()) {
@@ -2263,6 +2545,7 @@ std::string render(const Config& config, bool all_sections) {
       out += ".price]\n";
       out += price_keys;
     }
+    append_constants<PriceModels>(out, section + ".price.model", profile.price.model);
     std::string priors;
     append_priors_patch(priors, profile.price);
     if (!priors.empty()) {
@@ -2271,6 +2554,7 @@ std::string render(const Config& config, bool all_sections) {
       out += ".priors]\n";
       out += priors;
     }
+    append_statement_patch(out, section + ".statements", profile.statements);
   }
   return out;
 }
@@ -2278,6 +2562,17 @@ std::string render(const Config& config, bool all_sections) {
 }  // namespace
 
 std::string to_toml(const Config& config) { return render(config, true); }
+
+StatementSettings statements_for(const Config& config, const Series& series,
+                                 const SeriesMeta* meta) {
+  StatementSettings out = config.statements;
+  for (const Profile& profile : config.profiles) {
+    if (!profile.statements.empty() && profile.matches(series, meta)) {
+      profile.statements.apply_to(out);
+    }
+  }
+  return out;
+}
 
 std::string config_hash(const Config& config) {
   // FNV-1a, 64-bit: an identity for a set of settings, not a security measure.

@@ -222,6 +222,11 @@ dq90 = []             # a p_error map per sub-family: dq90 (DQ90x) to dq94 (DQ94
 dq903 = []            # a code's own map, used before its sub-family's (DE-02)
 ```
 
+The models' constants have tables of their own, all at the values dorq was built with
+until one is set: `[price.model]`, `[coverage.model]`, `[coverage.cohort_model]` and
+`[statements.model]`, with the tables under them. [constants.md](constants.md) lists
+every key (since 0.28.0, DE-35), and `dorq config show` prints them.
+
 Lists can also be written as one comma-separated string (`ignore = "DQ106, DQ107"`).
 
 `p_error_map` is a list of `[raw, calibrated]` knots, with raw values strictly
@@ -287,12 +292,24 @@ priors = { unreported_split = 0.05 }     # fund families split more often
 
 [profiles.banks]
 match = { kind = "statements", sector = "Financial Services" }
-ignore = ["DQ903"]                       # a bank carries no current and noncurrent split
+ignore = ["DQ904"]                       # its cash ties to no single line
+
+[profiles.banks.statements]              # over [statements] (since 0.28.0)
+break_rate = 0.1
+identities = { income = "interest_income - interest_expense = net_interest_income" }
+
+[profiles.banks.statements.model.values]
+holds = 5
 ```
 
 A profile's `select` and `ignore` entries are **added** to the global lists. Its
-`integrity`, `coverage`, `price` and `priors` settings replace the global ones
-for the series it matches. The run-wide coverage keys (`report` and the cohort settings) can't be
+`integrity`, `coverage`, `price`, `priors` and `statements` settings replace the global
+ones for the series it matches. That covers the [models' constants](constants.md) in
+those tables. A profile's `[statements]` may set every key but `[statements.calibration]`:
+its lists replace the global lists, and its `identities`, `explained_by` and
+`break_rates` add to the global ones, or replace one of the same name. Its error priors
+must sum to less than 0.95 with the ones it leaves alone. The run-wide coverage keys
+(`report`, the cohort settings and `[coverage.cohort_model]`) can't be
 set per profile. When two
 profiles match the same series, they are applied in name order, so where they
 disagree the later name wins.
@@ -341,7 +358,7 @@ covers:
   and `[priors] lost_volume`, `indicative_quote`, `copied_bar` and
   `dividend_slip`, and DE-11's `[statements]` `break_rate`,
   `break_rate_strength`, `unexplained_is_error` and the `chronic_*` keys, and
-  `[statements.break_rates]`.
+  `[statements.break_rates]`, and DE-35's constants ([constants.md](constants.md)).
 
 It does not cover:
 

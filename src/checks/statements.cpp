@@ -25,10 +25,6 @@
 namespace dorq {
 namespace {
 
-// A bound fails beyond rounding when the lesser item is above the greater by more
-// than this share of the greater (doc/checks/DQ902.md).
-constexpr double kBoundSlack = 0.001;
-
 // A value exactly, for a condition: two versions carry the same one only when
 // every digit agrees.
 std::string exact_text(double x) {
@@ -315,7 +311,7 @@ void ImpossibleValue::run(const SeriesContext& context, std::vector<Violation>& 
       const double lesser = (*b.lesser)[i];
       const double greater = (*b.greater)[i];
       if (std::isnan(lesser) || std::isnan(greater) ||
-          lesser - greater <= kBoundSlack * std::fabs(greater)) {
+          lesser - greater <= settings->model.structure.bound_slack * std::fabs(greater)) {
         continue;
       }
       Violation v = statement_finding(info(), s, i, true);
