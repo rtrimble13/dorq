@@ -172,7 +172,7 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
 | | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | 🔄 |
-| | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | 🔄 |
+| | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | ✅ PR #82 |
 | | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | ⬜ |
 
 Order: Phase 0 first. After each phase, the caller runs an audit cycle and the bar (§2)
@@ -433,8 +433,8 @@ is re-measured. The next phase starts from that evidence, not from this table.
   - **Effect on the audit: not yet measured.** The replay is not the night's
     sample: the 14 judged units were not available to this change. A new dorq
     version starts a new pool.
-- **2026-12-30.** DE-34 is implemented on `claude/de-34-period-cadence`, for 0.25.0, the
-  first of Phase 3.
+- **2026-12-30.** DE-34 merged ([#82](https://github.com/rtrimble13/dorq/pull/82)), in 0.25.0,
+  the first of Phase 3. fafnir 3.93.0 reads DQ952.
   - DQ941 weighs a gap three ways, by `[statements.priors]`: a period missing from the
     input; an issuer that filed only the year, likelier where the annual rows have
     it; and the issuer's own cadence, likelier with each gap of one length in a row.
