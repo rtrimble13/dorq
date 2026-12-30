@@ -69,7 +69,8 @@ if(ece_fitted GREATER 0.05)
 endif()
 # No worse, within 5 reports of 1,000: one pair of seeds measures it no finer. Fitted
 # on seed n and applied to n + 1, for n of 1-16, the fit moves it by -0.006 to 0.004 on
-# 14 pairs, and by 0.03 and 0.21 on two (DE-31; the same before and after it).
+# 14 pairs, and raises it by 0.014 and 0.038 on two (by 0.033 and 0.21 before DE-35,
+# since when the configured priors stand where no fit does better held out).
 string(REPLACE "." "" plain_thousandths "1${ece_plain}")
 string(REPLACE "." "" fitted_thousandths "1${ece_fitted}")
 math(EXPR raised "${fitted_thousandths} - ${plain_thousandths}")

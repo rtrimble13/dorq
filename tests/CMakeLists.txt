@@ -25,6 +25,8 @@ add_executable(
   unit/test_load_failure.cpp
   unit/test_sequence_checks.cpp)
 target_include_directories(dorq_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+# The docs that list settings are checked against the settings.
+target_compile_definitions(dorq_tests PRIVATE "DORQ_DOC_DIR=\"${PROJECT_SOURCE_DIR}/doc\"")
 target_link_libraries(dorq_tests PRIVATE dorq_lib doctest::doctest_with_main)
 dorq_configure_target(dorq_tests)
 

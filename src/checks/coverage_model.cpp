@@ -17,14 +17,6 @@ namespace {
 
 constexpr int kEmPasses = 2;
 constexpr std::size_t kMinVolumeBars = 10;
-// The floor on P(no bar | healthy feed) for even the most liquid name: an all-day
-// halt is rare, not impossible.
-constexpr double kMinNoTrade = 1e-6;
-constexpr double kMaxNoTrade = 0.999;
-// Volume lifts the density only where the counts already show a bar on nearly
-// every session. Below that, trades are lumpy (one 2,000-share print is not two
-// trades) and the counts are the better guide.
-constexpr double kVolumeFloorFrom = 0.9;
 
 double median_of(std::vector<double> values) {
   const auto mid = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
@@ -52,7 +44,8 @@ VolumeEvidence volume_evidence(std::vector<double> volumes, const CoverageSettin
   // that trades a million shares, and no claim at all for one that trades two.
   out.median_volume = median_of(std::move(volumes));
   out.no_trade =
-      std::clamp(std::exp(-out.median_volume / settings.trade_size), kMinNoTrade, kMaxNoTrade);
+      std::clamp(std::exp(-out.median_volume / settings.trade_size),
+                 settings.model.coverage.least_no_trade, settings.model.coverage.most_no_trade);
   out.present = true;
   return out;
 }
@@ -66,7 +59,7 @@ double healthy_density(double present, double healthy_missing, const VolumeEvide
   const double a = settings.prior_density * settings.prior_strength;
   const double b = (1.0 - settings.prior_density) * settings.prior_strength;
   const double from_data = (present + a) / (present + healthy_missing + a + b);
-  if (!volume.present || from_data < kVolumeFloorFrom) {
+  if (!volume.present || from_data < settings.model.coverage.volume_from) {
     return from_data;
   }
   return std::max(from_data, 1.0 - volume.no_trade);

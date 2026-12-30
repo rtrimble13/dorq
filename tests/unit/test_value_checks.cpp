@@ -17,6 +17,7 @@
 
 #include <doctest/doctest.h>
 
+#include "calibrate/labels.hpp"
 #include "config/config.hpp"
 #include "test_support.hpp"
 
@@ -1067,4 +1068,52 @@ TEST_CASE("dorq calibrate on statements: the priors and maps, which dorq check r
   const Result shown = run_in(dir.path(), {"config", "show", "--config", fitted.c_str()});
   CHECK(contains(shown.out, "[statements.calibration]"));
   CHECK(contains(shown.out, "version = \"synthetic\""));
+}
+
+TEST_CASE("DE-35: calibrate keeps the configured priors where a fit does worse held out") {
+  const TempDir dir;
+  // Capital expenditure five times too large for a quarter, in 90 companies. The labels
+  // call it an error in the held-out ones. In the others they call it real, so that the
+  // priors fitted there do worse on the held-out ones; or an error as well.
+  std::string csv;
+  std::string against;
+  std::string alike;
+  for (int c = 0; c < 90; ++c) {
+    const std::string id = "C" + std::to_string(c);
+    const int at = 8 + c % 12;
+    csv += company(id, [at](int q, const std::string& s, Values& v) {
+      if (q == at && s == "cash_flow") {
+        v[3] *= 5.0;
+      }
+    });
+    std::string label =
+        statements_label(id, quarter_end(at), "cash_flow", "capital_expenditure", "DQ911");
+    alike += label;
+    if (!dorq::is_held_out(id, 0.5)) {
+      const std::string error = "data_error";
+      label.replace(label.find(error), error.size(), "market_fact");
+    }
+    against += label;
+  }
+  write_file(dir.path() / "s.csv", std::string{kHeader} + csv);
+  write_file(dir.path() / "items.csv", kItems);
+  write_file(dir.path() / "st.toml", kConfig);
+  write_file(dir.path() / "against.jsonl", against);
+  write_file(dir.path() / "alike.jsonl", alike);
+  const auto fitted = [&dir](const char* labels, const char* out) {
+    const std::string file = (dir.path() / "s.csv").string();
+    const std::string labels_file = (dir.path() / labels).string();
+    const std::string items = (dir.path() / "items.csv").string();
+    const std::string config = (dir.path() / "st.toml").string();
+    const Result r = run_in(
+        dir.path(), {"calibrate", file.c_str(), "--labels", labels_file.c_str(), "--items",
+                     items.c_str(), "--config", config.c_str(), "--holdout", "0.5", "--out", out});
+    INFO(r.err);
+    INFO(r.out);
+    REQUIRE(r.status == 0);
+    return dorq::load_config(dir.path() / out).statements.priors.bad_value;
+  };
+  const double configured = dorq::StatementPriors{}.bad_value;
+  CHECK(fitted("against.jsonl", "against.toml") == configured);
+  CHECK(fitted("alike.jsonl", "alike.toml") > configured);
 }

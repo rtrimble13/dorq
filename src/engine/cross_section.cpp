@@ -136,9 +136,8 @@ void CrossSection::add(CrossSummary summary) {
 // DQ601: moves by the same clean ratio on the same date. Within a peer group a
 // sibling moving with a series is strong evidence that both split: families of
 // funds split together, and an unrelated move matching a sibling's ratio to the
-// day is rare. kSiblingBf is that evidence, as a Bayes factor for
+// day is rare. [coverage.cohort_model] sibling_bf is that evidence, as a Bayes factor for
 // unreported_split; it can turn a DQ209 into a DQ203.
-constexpr double kSiblingBf = 100.0;
 
 void CrossSection::sibling_evidence(std::size_t i, const std::vector<std::size_t>& members,
                                     std::vector<SeriesResult>& results) const {
@@ -154,7 +153,7 @@ void CrossSection::sibling_evidence(std::size_t i, const std::vector<std::size_t
   std::array<double, kPriceHypotheses> posterior{};
   double total = 0.0;
   for (std::size_t h = 0; h < kPriceHypotheses; ++h) {
-    posterior.at(h) = move.posterior.at(h) * (h == split ? kSiblingBf : 1.0);
+    posterior.at(h) = move.posterior.at(h) * (h == split ? cohort_.model.cohort.sibling_bf : 1.0);
     total += posterior.at(h);
   }
   double p_error = 0.0;
@@ -188,7 +187,7 @@ void CrossSection::sibling_evidence(std::size_t i, const std::vector<std::size_t
     }
   }
   v.evidence.push_back(
-      {"peer_group", std::int64_t{siblings}, std::log(kSiblingBf),
+      {"peer_group", std::int64_t{siblings}, std::log(cohort_.model.cohort.sibling_bf),
        std::to_string(siblings) + " in " + move.peer_group + " move by the same ratio that day"});
   results[index].violations.push_back(std::move(v));
 }
@@ -223,8 +222,7 @@ double CrossSection::base_rate(Date date, const std::string& ratio) const {
   // count is the rate one band's width gets. A day the whole market moves fills
   // these too.
   const double beside = 0.5 * count(at, 1);
-  constexpr double kFloor = 1e-3;  // no day's rate is zero
-  return std::max({nearby, beside, kFloor});
+  return std::max({nearby, beside, cohort_.model.cohort.least_rate});
 }
 
 Violation CrossSection::cohort_violation(Date date, const std::string& ratio,
@@ -333,7 +331,6 @@ std::vector<Violation> CrossSection::cohort_moves(std::vector<SeriesResult>& res
 
 namespace {
 
-constexpr double kRevisionMaxTail = 1e-4;  // DQ951, as DQ601's
 constexpr std::size_t kMembersShown = 6;
 
 // A code that many series carry in rows known the same day.
@@ -490,7 +487,7 @@ std::vector<Violation> CrossSection::revision_cohorts(std::vector<SeriesResult>&
     const double rate = std::max(1e-3, static_cast<double>(revisions - members.size()) /
                                            static_cast<double>(revised.size() - 1));
     const double p = stats::poisson_upper_tail(static_cast<std::int64_t>(members.size()), rate);
-    if (p <= kRevisionMaxTail) {
+    if (p <= cohort_.model.cohort.load_max_tail) {
       DayCohort& d = days[day];
       d.revised = members;
       d.revision_rate = rate;
@@ -509,7 +506,7 @@ std::vector<Violation> CrossSection::revision_cohorts(std::vector<SeriesResult>&
         (static_cast<double>(found_total[f.code] - f.rows) + 0.5) / static_cast<double>(others);
     f.expected = rate * static_cast<double>(rows[day]);
     f.p = stats::poisson_upper_tail(f.rows, f.expected);
-    if (f.p <= kRevisionMaxTail) {
+    if (f.p <= cohort_.model.cohort.load_max_tail) {
       days[day].findings.push_back(std::move(f));
     }
   }
@@ -594,7 +591,7 @@ std::vector<Violation> CrossSection::period_cohorts(std::vector<SeriesResult>& r
         (static_cast<double>(missing_total - k) + 0.5) / static_cast<double>(others);
     const double expected = rate * static_cast<double>(q.expected);
     const double tail = stats::poisson_upper_tail(k, expected);
-    if (tail > kRevisionMaxTail) {
+    if (tail > cohort_.model.cohort.load_max_tail) {
       continue;
     }
     dates.push_back(date);
@@ -668,7 +665,7 @@ std::vector<Violation> CrossSection::load_cohorts(std::vector<SeriesResult>& res
         (static_cast<double>(found_total[f.code] - f.rows) + 0.5) / static_cast<double>(others);
     f.expected = rate * static_cast<double>(rows[day]);
     f.p = stats::poisson_upper_tail(f.rows, f.expected);
-    if (f.p <= kRevisionMaxTail) {
+    if (f.p <= cohort_.model.cohort.load_max_tail) {
       days[day].push_back(std::move(f));
     }
   }
@@ -742,7 +739,6 @@ SessionTally& CrossSection::GroupDays::at(std::int32_t day) {
 namespace {
 
 // The P(hit) above which a series is named a failed load's member.
-constexpr double kMemberHit = 0.5;
 
 // The most probable failures first (the longer on a tie), then those clear of
 // every one kept; in date order.
@@ -894,7 +890,7 @@ void CrossSection::raise_member(std::size_t s, const FailureIndex& on,
       if (all) {
         hit = failure.judgement.posterior * failure.judgement.hit.at(miss.bin);
         by = it->second;
-        if (failure.judgement.hit.at(miss.bin) >= kMemberHit &&
+        if (failure.judgement.hit.at(miss.bin) >= cohort_.model.cohort.member &&
             std::find(named.begin(), named.end(), it->second) == named.end()) {
           named.push_back(it->second);
           failure.members.push_back(s);

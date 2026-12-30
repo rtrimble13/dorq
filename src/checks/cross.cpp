@@ -78,12 +78,10 @@ const CheckInfo& PeriodGapCohort::info() const noexcept {
 }
 
 std::vector<Violation> market_days(const MarketSeries& market, const Calendar& calendar,
-                                   double threshold) {
+                                   const PriceModel& model) {
   // The market's own volatility per session, from the moves before each day: a
   // discounted Normal-Inverse-Gamma estimate, as the price model keeps for every
   // series, started from the robust scale of all its moves.
-  constexpr double kDiscount = 0.97;
-  constexpr double kClip = 4.0;
   std::vector<Violation> out;
   const std::size_t n = market.date.size();
   std::vector<double> scaled;
@@ -99,13 +97,13 @@ std::vector<Violation> market_days(const MarketSeries& market, const Calendar& c
     return out;
   }
   static const MarketDay kCheck;
-  stats::DiscountedNig state = stats::DiscountedNig::prior(scale * scale, 10.0);
+  stats::DiscountedNig state = stats::DiscountedNig::prior(scale * scale, model.start_weight);
   for (std::size_t i = 1; i < n; ++i) {
     const double move = scaled[i - 1];
     const double sd = std::sqrt(state.variance());
     const double z = move / sd;
-    state.update(move, kDiscount, kClip);
-    if (std::fabs(z) < threshold) {
+    state.update(move, model.market_discount, model.clip);
+    if (std::fabs(z) < model.market_day) {
       continue;
     }
     const double change = std::expm1(market.log_level[i] - market.log_level[i - 1]);

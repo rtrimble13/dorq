@@ -63,8 +63,7 @@ void summarize_revisions(const Series& series, const std::vector<Violation>& vio
 // and by load day its reports at warn and above, by code, and its carries (no
 // volume, at the close before) when it trades on most of its bars. Each report is
 // dated by its bar's load day (`known`), which the cohort links by.
-constexpr double kTradesMost = 0.8;
-void summarize_loads(const Series& series, std::vector<Violation>& violations,
+void summarize_loads(const Series& series, std::vector<Violation>& violations, double trading_share,
                      CrossSummary& summary) {
   summary.load_cohort = true;
   // The series' first load, the day its first bar was loaded, is its backfill: what
@@ -93,7 +92,7 @@ void summarize_loads(const Series& series, std::vector<Violation>& violations,
   }
   const bool trades_most =
       series.has_volume &&
-      static_cast<double>(traded) >= kTradesMost * static_cast<double>(series.size());
+      static_cast<double>(traded) >= trading_share * static_cast<double>(series.size());
   if (trades_most) {
     for (std::size_t r = 1; r < series.size(); ++r) {
       const Date* day = counted(series.loaded[r]);
@@ -140,14 +139,14 @@ const Context& no_context() {
 // the model's slack on a clean ratio, with twice the series' ordinary move, at most
 // 10%.
 // DQ951's part of a statements series, DQ306's of bars with a load date.
-void summarize_cohorts(const Series& series, bool revisions, bool loads,
+void summarize_cohorts(const Series& series, bool revisions, bool loads, double trading_share,
                        std::vector<Violation>& violations, CrossSummary& summary) {
   if (series.kind == SeriesKind::kStatements) {
     if (revisions) {
       summarize_revisions(series, violations, summary);
     }
   } else if (loads && series.has_loaded()) {
-    summarize_loads(series, violations, summary);
+    summarize_loads(series, violations, trading_share, summary);
   }
 }
 
@@ -215,9 +214,8 @@ void summarize_misses(CoverageAnalysis& analysis, bool missing_run, CrossSummary
   summary.blocks = std::move(analysis.blocks);
 }
 
-double cohort_tolerance(const PriceSettings& settings, double move_sd) {
-  constexpr double kMaxTolerance = 0.1;
-  return std::min(kMaxTolerance, 2.0 * std::hypot(settings.ratio_tolerance, move_sd));
+double cohort_tolerance(const PriceSettings& settings, double most, double move_sd) {
+  return std::min(most, 2.0 * std::hypot(settings.ratio_tolerance, move_sd));
 }
 
 bool enables(const Selection& selection, std::string_view code) {
@@ -302,6 +300,7 @@ const Engine::Settings& Engine::settings_for(const Series& series) {
     slot->integrity = config_.integrity;
     slot->coverage = config_.coverage;
     slot->price = config_.price;
+    slot->statements = statements_for(config_, series, meta);
     std::vector<std::string> select = concat(config_.select, config_.extend_select);
     std::vector<std::string> ignore = config_.ignore;
     for (const Profile& profile : config_.profiles) {
@@ -398,12 +397,12 @@ Engine::Processed Engine::process(Work& work) const {
   const SeriesMeta* meta = context_.meta_for(series);
   std::optional<StatementValueAnalysis> values;
   if (statements && settings.value_model) {
-    values = analyze_statement_values(series, *views, config_.statements,
+    values = analyze_statement_values(series, *views, settings.statements,
                                       context_.have_items ? &context_.items : nullptr);
   }
   std::optional<StatementShareAnalysis> shares;
   if (statements && settings.share_model) {
-    shares = analyze_statement_shares(series, *views, config_.statements, settings.price,
+    shares = analyze_statement_shares(series, *views, settings.statements, settings.price,
                                       context_.have_items ? &context_.items : nullptr,
                                       context_.actions_for(series), context_.have_actions);
   }
@@ -433,7 +432,7 @@ Engine::Processed Engine::process(Work& work) const {
       .actions = actions,
       .meta = meta,
       .statements = views ? &*views : nullptr,
-      .statement_settings = &config_.statements,
+      .statement_settings = &settings.statements,
       .items = context_.have_items ? &context_.items : nullptr,
       .values = values ? &*values : nullptr,
       .shares = shares ? &*shares : nullptr,
@@ -473,7 +472,8 @@ Engine::Processed Engine::process(Work& work) const {
       move.posterior = finding.posterior;
       move.considered = finding.considered;
       move.provisional = finding.provisional;
-      move.tolerance = cohort_tolerance(settings.price, price->move_sd[finding.bar]);
+      move.tolerance = cohort_tolerance(settings.price, config_.cohort.model.cohort.most_tolerance,
+                                        price->move_sd[finding.bar]);
       move.market_like = finding.market_like();
       move.split = unreported_split_base(context, *price, finding);
       summary.moves.push_back(std::move(move));
@@ -489,7 +489,8 @@ Engine::Processed Engine::process(Work& work) const {
         const Date date = series.date[f.row[t]];
         summary.moved.push_back(date);
         const double r = std::log(series.close[f.row[t]] / series.close[f.row[t - 1]]);
-        const double tolerance = cohort_tolerance(settings.price, price->move_sd[t]);
+        const double tolerance = cohort_tolerance(
+            settings.price, config_.cohort.model.cohort.most_tolerance, price->move_sd[t]);
         for (const SplitRatio& ratio : settings.price.split_ratios) {
           const double off = std::fabs(r - std::log(ratio.price_factor()));
           if (off <= 3.0 * tolerance) {
@@ -499,8 +500,8 @@ Engine::Processed Engine::process(Work& work) const {
       }
     }
   }
-  summarize_cohorts(series, settings.revision_cohort, settings.load_cohort, result.violations,
-                    summary);
+  summarize_cohorts(series, settings.revision_cohort, settings.load_cohort,
+                    config_.cohort.model.cohort.trading_share, result.violations, summary);
   summarize_holes(context, settings.period_cohort, summary);
   summary.cohort = settings.cohort;
   summary.stale = settings.stale;
@@ -751,7 +752,8 @@ void Engine::finish() {
     }
   }
   if (market_days_ && context_.market) {
-    std::vector<Violation> days = market_days(context_.market.value(), calendar_);
+    std::vector<Violation> days =
+        market_days(context_.market.value(), calendar_, config_.price.model.price);
     cohort.insert(cohort.end(), std::make_move_iterator(days.begin()),
                   std::make_move_iterator(days.end()));
   }

@@ -52,10 +52,6 @@ struct DividendOnFile {
   int count = 0;
 };
 
-// The own-bar evidence that settles a provisional finding (DE-13): a Bayes factor
-// of 10, strong in Jeffreys' terms.
-inline constexpr double kOwnBarSupport = std::numbers::ln10;
-
 // One evidence term, as the log Bayes factor of the reported hypothesis against
 // market_move.
 struct PriceEvidence {
@@ -83,6 +79,7 @@ struct PriceFinding {
   // the error it favours most against the likeliest explanation that is not one.
   // The bars after it and the size of its move are left out.
   double own_bar_log_bf = 0.0;
+  double own_bar_support = std::numbers::ln10;  // what settles it: [price.model]'s
   // Fewer than provisional_bars bars after it: what the bars after say is not all
   // in yet.
   bool provisional = false;
@@ -90,10 +87,10 @@ struct PriceFinding {
   bool reverted = false;
   // A pending finding: provisional, not reverted, and not settled by the bar
   // itself, which with p_error in the error band is an own_bar_log_bf of at
-  // least kOwnBarSupport. Reported at no more than [price] provisional_severity.
+  // least own_bar_support. Reported at no more than [price] provisional_severity.
   [[nodiscard]] bool pending(double error_threshold) const noexcept {
     return provisional && !reverted &&
-           (p_error < error_threshold || own_bar_log_bf < kOwnBarSupport);
+           (p_error < error_threshold || own_bar_log_bf < own_bar_support);
   }
   int block = 1;                             // bars in a bad print
   double factor = 1.0;                       // close / previous close
@@ -220,12 +217,12 @@ struct PriceContext {
 // The prior weight of a split ratio among the clean ratios a split takes: forward
 // 2:1 dominates, and 1:10, 1:5 and 1:20 are the usual reverse splits. The price
 // model's split mixture and the share terms model (DQ921) share it.
-[[nodiscard]] double split_weight(const SplitRatio& ratio) noexcept;
+[[nodiscard]] double split_weight(const SplitRatio& ratio, const SplitWeights& weights) noexcept;
 
 // The share of forward splits among the splits at a price before them, between 0.05
 // and 0.95: companies split forward to bring a high price down, and reverse-split to
 // lift a low one. Shared with the share terms model, like split_weight.
-[[nodiscard]] double split_level_weights(double price) noexcept;
+[[nodiscard]] double split_level_weights(double price, const PriceModel& model) noexcept;
 
 [[nodiscard]] PriceAnalysis analyze_prices(const Series& series, const Calendar& calendar,
                                            const PriceSettings& settings,

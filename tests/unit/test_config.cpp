@@ -1,14 +1,22 @@
+#include <algorithm>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
 
 #include "config/config.hpp"
+#include "context/context.hpp"
+#include "dorq/series.hpp"
 #include "test_support.hpp"
 
 using dorq::Config;
 using dorq::ConfigError;
 using dorq::parse_config;
+using dorq::test::contains;
 
 TEST_CASE("defaults") {
   const Config config;
@@ -269,4 +277,172 @@ DQ701 = [[0.5, 0.1], [1.0, 0.3]]
         std::string::npos);
   CHECK(message("[calibration.codes]\nDQ501 = 0.5\n").find("calibration.codes.DQ501") !=
         std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// DE-35: the models' constants, and a profile's [statements]
+
+TEST_CASE("DE-35: the models' constants are settings, with their defaults") {
+  const Config config = parse_config(R"(
+[price.model]
+bounce = 0.9
+class_volatility = [0.09, 0.05, 0.03, 0.02]
+[price.model.split_weights]
+"2:1" = 0.4
+[price.model.volume]
+step_prior = 0.02
+[coverage.model]
+least_no_trade = 0.00001
+[statements.model.identities]
+no_match = 0
+[statements.model.filings]
+annual_lag = 90
+)",
+                                     "t.toml", false);
+  CHECK(config.price.model.price.bounce == 0.9);
+  CHECK(config.price.model.price.class_volatility[0] == 0.09);
+  CHECK(config.price.model.volume.step_prior == 0.02);
+  CHECK(config.coverage.model.coverage.least_no_trade == 0.00001);
+  CHECK(config.statements.model.identities.no_match == 0.0);
+  CHECK(config.statements.model.filings.annual_lag == 90.0);
+  // The rest keep their defaults.
+  CHECK(config.price.model.price.clip == dorq::PriceModel{}.clip);
+
+  const std::string shown = dorq::to_toml(config);
+  CHECK(contains(shown, "[price.model.split_weights]\n\"2:1\" = 0.4\n"));
+  CHECK(contains(shown, "[statements.model.identities]"));
+  const Config again = parse_config(shown, "again.toml", false);
+  CHECK(dorq::to_toml(again) == shown);
+  CHECK(dorq::config_hash(again) == dorq::config_hash(config));
+  CHECK(dorq::config_hash(config) != dorq::config_hash(Config{}));
+  // Written at their defaults they change no hash.
+  const Config same = parse_config(dorq::to_toml(Config{}), "same.toml", false);
+  CHECK(dorq::config_hash(same) == dorq::config_hash(Config{}));
+}
+
+TEST_CASE("DE-35: a constant's mistakes are errors that name it") {
+  const auto message = [](const std::string& text) -> std::string {
+    try {
+      (void)parse_config(text, "t.toml", false);
+    } catch (const ConfigError& error) {
+      return error.what();
+    }
+    return {};
+  };
+  CHECK(contains(message("[price.model]\nbonce = 1\n"), "unknown key \"price.model.bonce\""));
+  CHECK(contains(message("[price.model.dividend]\nscreen = 1\n"),
+                 "unknown key \"price.model.dividend\""));
+  CHECK(contains(message("[price.model]\nclass_volatility = [0.1]\n"),
+                 "\"price.model.class_volatility\" must be a list of 4 numbers"));
+  CHECK(contains(message("[price.model]\nbounce = \"wide\"\n"), "price.model.bounce"));
+  CHECK(contains(message("[price.model.volume]\nstep_prior = 1.5\n"),
+                 "price.model.volume.step_prior"));
+  CHECK(contains(message("[statements.model.shares]\nunit_prior = 0\n"),
+                 "statements.model.shares.unit_prior"));
+}
+
+TEST_CASE("DE-35: a profile's [statements] go over the global ones") {
+  const Config config = parse_config(R"(
+[statements]
+identities = { balance = "assets = liabilities + equity", gross = "revenue - cost = gross" }
+nonnegative = ["assets"]
+break_rate = 0.04
+[profiles.banks]
+match = { sector = "Financial Services" }
+[profiles.banks.statements]
+nonnegative = []
+break_rate = 0.2
+identities = { gross = "interest - expense = gross" }
+[profiles.banks.statements.priors]
+bad_value = 0.004
+[profiles.banks.statements.model.identities]
+persistent = 5
+[profiles.banks.price.model]
+bounce = 0.8
+)",
+                                     "t.toml", false);
+  REQUIRE(config.profiles.size() == 1);
+  dorq::Series series;
+  series.id = "A";
+  series.kind = dorq::SeriesKind::kStatements;
+  dorq::SeriesMeta bank;
+  bank.sector = "Financial Services";
+  dorq::SeriesMeta maker;
+  maker.sector = "Industrials";
+
+  const dorq::StatementSettings plain = dorq::statements_for(config, series, &maker);
+  CHECK(plain.nonnegative == std::vector<std::string>{"assets"});
+  CHECK(plain.break_rate == 0.04);
+  CHECK(plain.model.identities.persistent == 4.0);
+
+  const dorq::StatementSettings banks = dorq::statements_for(config, series, &bank);
+  CHECK(banks.nonnegative.empty());
+  CHECK(banks.break_rate == 0.2);
+  CHECK(banks.priors.bad_value == 0.004);
+  CHECK(banks.priors.unit_error == plain.priors.unit_error);
+  CHECK(banks.model.identities.persistent == 5.0);
+  CHECK(banks.model.identities.no_match == plain.model.identities.no_match);
+  // An identity of the same name is replaced, the others stay.
+  REQUIRE(banks.identities.size() == 2);
+  CHECK(banks.identities[0].name == "balance");
+  CHECK(banks.identities[0] == plain.identities[0]);
+  CHECK(banks.identities[1].to_string() == "interest - expense = gross");
+
+  const std::string shown = dorq::to_toml(config);
+  const Config again = parse_config(shown, "again.toml", false);
+  CHECK(dorq::to_toml(again) == shown);
+  CHECK(dorq::config_hash(again) == dorq::config_hash(config));
+
+  CHECK_THROWS_AS(
+      (void)parse_config("[profiles.a.statements.calibration]\nversion = \"x\"\n", "t.toml", false),
+      ConfigError);
+  CHECK_THROWS_AS((void)parse_config("[profiles.a.statements]\nbreakrate = 0.1\n", "t.toml", false),
+                  ConfigError);
+}
+
+TEST_CASE("DE-35: profiles' error priors must leave a real change something") {
+  // Each table's own sum is under the bound; the global one with the profile's is not.
+  CHECK_THROWS_AS((void)parse_config("[statements.priors]\nbad_value = 0.5\n"
+                                     "[profiles.a.statements.priors]\nunit_error = 0.49\n",
+                                     "t.toml", false),
+                  ConfigError);
+  CHECK_NOTHROW(
+      (void)parse_config("[statements.priors]\nbad_value = 0.4\n"
+                         "[profiles.a.statements.priors]\nunit_error = 0.4\n",
+                         "t.toml", false));
+}
+
+TEST_CASE("DE-35: doc/constants.md lists every constant, at its default") {
+  std::ifstream file(std::string{DORQ_DOC_DIR} + "/constants.md", std::ios::binary);
+  REQUIRE(file);
+  std::string documented;
+  bool toml = false;
+  for (std::string line; std::getline(file, line);) {
+    if (line.starts_with("```")) {
+      toml = line == "```toml";
+    } else if (toml) {
+      documented += line + "\n";
+    }
+  }
+  // "table.key = value" for each line of the constants' tables, comments left out.
+  const auto constants = [](const std::string& text) {
+    std::set<std::string> out;
+    std::string table;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+      if (line.starts_with("[")) {
+        table = line;
+      } else if (contains(table, "model") && !line.empty()) {
+        line.resize(std::min(line.find('#'), line.size()));
+        line.resize(line.find_last_not_of(' ') + 1);
+        std::string entry = table;
+        entry += line;
+        out.insert(std::move(entry));
+      }
+    }
+    return out;
+  };
+  CHECK(constants(documented) == constants(dorq::to_toml(Config{})));
+  CHECK(dorq::config_hash(parse_config(documented, "constants.md", false)) ==
+        dorq::config_hash(Config{}));
 }

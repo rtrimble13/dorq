@@ -33,32 +33,16 @@ double log_normal_pdf(double x, double mean, double sd) noexcept {
   return -0.5 * z * z - std::log(sd) - 0.5 * std::log(2.0 * std::numbers::pi);
 }
 
-// Ratios a volume error multiplies by, with prior weights: a change of units
-// (shares to hundreds or thousands), a decimal slip, and volume adjusted for a
+// log density of a log-ratio under an error at a clean ratio, either way: a change of
+// units (shares to hundreds or thousands), a decimal slip, and volume adjusted for a
 // split once too often (by the split ratio, or its square: ADR 0004).
-struct CleanRatio {
-  double ratio = 1.0;
-  double weight = 0.0;
-};
-constexpr std::array<CleanRatio, 11> kVolumeRatios = {{{100.0, 0.30},
-                                                       {1000.0, 0.20},
-                                                       {10.0, 0.12},
-                                                       {4.0, 0.10},
-                                                       {1e6, 0.05},
-                                                       {9.0, 0.05},
-                                                       {2.0, 0.05},
-                                                       {16.0, 0.03},
-                                                       {25.0, 0.03},
-                                                       {3.0, 0.03},
-                                                       {5.0, 0.04}}};
-
-// log density of a log-ratio under an error at a clean ratio, either way.
-double clean_ratio_ll(double log_ratio, double sd) {
+double clean_ratio_ll(double log_ratio, double sd, const VolumeRatios& ratios) {
   double total = -std::numeric_limits<double>::infinity();
-  for (const CleanRatio& c : kVolumeRatios) {
+  for (std::size_t i = 0; i < VolumeRatios::kRatios.size(); ++i) {
     for (const double sign : {-1.0, 1.0}) {
-      total = stats::log_add(total, std::log(c.weight / 2.0) +
-                                        log_normal_pdf(log_ratio, sign * std::log(c.ratio), sd));
+      total = stats::log_add(
+          total, std::log(ratios.weights.at(i) / 2.0) +
+                     log_normal_pdf(log_ratio, sign * std::log(VolumeRatios::kRatios.at(i)), sd));
     }
   }
   return total;
@@ -67,10 +51,10 @@ double clean_ratio_ll(double log_ratio, double sd) {
 // The nearest clean ratio, as "×100" or "×1/100".
 std::string nearest_ratio(double log_ratio) {
   double best = 1.0;
-  for (const CleanRatio& c : kVolumeRatios) {
-    if (std::fabs(std::fabs(log_ratio) - std::log(c.ratio)) <
+  for (const double ratio : VolumeRatios::kRatios) {
+    if (std::fabs(std::fabs(log_ratio) - std::log(ratio)) <
         std::fabs(std::fabs(log_ratio) - std::log(best))) {
-      best = c.ratio;
+      best = ratio;
     }
   }
   return log_ratio >= 0.0 ? "×" + format_number(best) : "×1/" + format_number(best);
@@ -133,22 +117,14 @@ struct Shift {
   bool era = false;
 };
 
-constexpr double kShiftErrorPrior = 0.05;  // a volume step being an error, per step found
-constexpr double kNaturalScale = 0.5;      // natural shifts: Student t (4 dof), this scale
-constexpr double kScreen = 0.5878;         // log 1.8: steps smaller than this are not judged
-constexpr double kRatioTolerance = 0.05;   // an error's step about its clean ratio
-
-// DE-17: the volume-volatility relation a real change in trading follows. The
-// moves' sd scales about as the square root of the volume's ratio; a stock's own
-// elasticity varies about it, and volatility also changes on its own.
-constexpr double kVolatilityElasticity = 0.5;
-// The share of real changes whose moves follow the volume; the rest (an index
-// inclusion, a market maker joining or leaving) leave the moves alone, as a change
-// of units does. Moves that follow the volume speak strongly for a real change;
+// DE-17: the volume-volatility relation a real change in trading follows
+// ([price.model.volume] volatility_*). The moves' sd scales about as the square root of
+// the volume's ratio; a stock's own elasticity varies about it, and volatility also
+// changes on its own. A share of real changes have moves that follow the volume; the
+// rest (an index inclusion, a market maker joining or leaving) leave them alone, as a
+// change of units does. Moves that follow the volume speak strongly for a real change;
 // moves that do not, only weakly for an error (at most 1 / (1 - 0.25) = 4/3).
-constexpr double kVolatilityFollows = 0.25;
-constexpr double kVolatilityDispersion = 0.35;  // natural spread of the log sd ratio
-constexpr double kVolatilityNoise = 1.17;       // sd of log MAD of n normal values, times sqrt(n)
+constexpr double kVolatilityNoise = 1.17;  // sd of log MAD of n normal values, times sqrt(n)
 constexpr std::size_t kMinVolatilityMoves = 10;
 
 // The log ratio of the robust sd of the moves (per session) on the traded bars
@@ -186,7 +162,10 @@ std::optional<VolatilityStep> volatility_step(const PriceFeatures& f, const Trad
                                                      1.0 / static_cast<double>(after.size()))};
 }
 
-std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis, std::size_t window) {
+std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis,
+                               const PriceSettings& price) {
+  const VolumeModel& model = price.model.volume;
+  const auto window = static_cast<std::size_t>(price.volume_window);
   std::vector<Shift> shifts;
   const Traded t = traded_bars(s, analysis.features);
   const std::size_t m = t.log_volume.size();
@@ -202,7 +181,7 @@ std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis, s
   };
   const auto w = static_cast<double>(window);
   for (std::size_t k = window; k + window <= m;) {
-    if (std::fabs(mean(k, k + window) - mean(k - window, k)) < kScreen) {
+    if (std::fabs(mean(k, k + window) - mean(k - window, k)) < model.step_screen) {
       ++k;
       continue;
     }
@@ -212,7 +191,7 @@ std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis, s
     std::size_t j = k;
     for (; j + window <= m; ++j) {
       const double d = mean(j, j + window) - mean(j - window, j);
-      if (std::fabs(d) < kScreen) {
+      if (std::fabs(d) < model.step_screen) {
         break;
       }
       if (std::fabs(d) > std::fabs(best_d)) {
@@ -247,22 +226,23 @@ std::vector<Shift> find_shifts(const Series& s, const PriceAnalysis& analysis, s
     if (price_moved || (std::fabs(dp) > 0.3 && std::fabs(dv + dp) < 0.3)) {
       continue;
     }
-    double natural = std::log1p(-kShiftErrorPrior) +
-                     stats::student_t_log_pdf(dv, 4.0, std::hypot(kNaturalScale, noise));
+    double natural = std::log1p(-model.step_prior) +
+                     stats::student_t_log_pdf(dv, 4.0, std::hypot(model.step_scale, noise));
     double error =
-        std::log(kShiftErrorPrior) + clean_ratio_ll(dv, std::hypot(kRatioTolerance, noise));
+        std::log(model.step_prior) +
+        clean_ratio_ll(dv, std::hypot(model.ratio_tolerance, noise), price.model.volume_ratios);
     // DE-17: whether the price's volatility follows the volume. A change of units
     // multiplies every volume and leaves the moves alone; a real change in how much
     // a stock trades often comes with a change in how much it moves, its sd about
     // the square root of the volume's ratio (the volume clock). The log ratio of
     // the moves' robust sd after and before is weighed under each.
     if (const auto step = volatility_step(analysis.features, t, best, window)) {
-      const double spread = std::hypot(step->se, kVolatilityDispersion);
+      const double spread = std::hypot(step->se, model.volatility_spread);
       const double same = log_normal_pdf(step->log_ratio, 0.0, spread);
-      natural +=
-          stats::log_add(std::log(kVolatilityFollows) +
-                             log_normal_pdf(step->log_ratio, kVolatilityElasticity * dv, spread),
-                         std::log1p(-kVolatilityFollows) + same);
+      natural += stats::log_add(
+          std::log(model.volatility_follows) +
+              log_normal_pdf(step->log_ratio, model.volatility_elasticity * dv, spread),
+          std::log1p(-model.volatility_follows) + same);
       error += same;
     }
     Shift shift;
@@ -437,8 +417,7 @@ void VolumeScaleShift::run(const SeriesContext& context, std::vector<Violation>&
     return;
   }
   const PriceAnalysis& analysis = *context.price_analysis;
-  const auto window = static_cast<std::size_t>(context.price.volume_window);
-  for (const Shift& shift : find_shifts(s, analysis, window)) {
+  for (const Shift& shift : find_shifts(s, analysis, context.price)) {
     const auto severity = context.thresholds.for_probability(shift.p_error);
     if (!severity) {
       continue;
@@ -500,41 +479,40 @@ void VolumeSpikeNoMove::run(const SeriesContext& context, std::vector<Violation>
   if (m <= window) {
     return;
   }
+  const VolumeModel& model = context.price.model.volume;
   // Bars a volume step (DQ401) explains: its era, and the window after it, while
   // the trailing median still holds the other level.
   std::vector<std::pair<std::size_t, std::size_t>> explained;
-  for (const Shift& shift : find_shifts(s, analysis, window)) {
+  for (const Shift& shift : find_shifts(s, analysis, context.price)) {
     if (shift.p_error >= 0.5) {
       explained.emplace_back(shift.k, shift.end + window);
     }
   }
-  constexpr double kSpike = std::numbers::ln10;  // ×10
-  constexpr double kQuiet = 1.5;                 // |move| below this many sd is no move
-  constexpr double kSpikePrior = 0.1;            // a volume spike without a move being an error
-  constexpr double kSpikeScale = 1.0;            // real spikes: log ratio above 10x, exponential
   double sum = 0.0;
   for (std::size_t i = 0; i < window; ++i) {
     sum += t.log_volume[i];
   }
   for (std::size_t k = window; k < m; sum += t.log_volume[k] - t.log_volume[k - window], ++k) {
     // A cheap screen on the trailing mean, then the trailing median.
-    if (t.log_volume[k] - sum / static_cast<double>(window) < kSpike - 0.5) {
+    if (t.log_volume[k] - sum / static_cast<double>(window) < model.spike_screen - 0.5) {
       continue;
     }
     const double usual = median_of(t.log_volume, k - window, k);
     const double spread = std::max(0.3, mad_of(t.log_volume, k - window, k));
     const double lr = t.log_volume[k] - usual;
     const std::size_t bar = t.bar[k];
-    if (lr < kSpike || lr / spread < 4.0 || std::fabs(analysis.move_z[bar]) >= kQuiet ||
+    if (lr < model.spike_screen || lr / spread < model.spike_spreads ||
+        std::fabs(analysis.move_z[bar]) >= model.spike_quiet ||
         std::any_of(explained.begin(), explained.end(), [bar](const auto& range) {
           return bar >= range.first && bar <= range.second;
         })) {
       continue;
     }
     // A recording error lands on a clean ratio; a real spike anywhere above 10x.
-    const double real =
-        std::log1p(-kSpikePrior) - std::log(kSpikeScale) - (lr - kSpike) / kSpikeScale;
-    const double error = std::log(kSpikePrior) + clean_ratio_ll(lr, 0.1);
+    const double real = std::log1p(-model.spike_prior) - std::log(model.spike_scale) -
+                        (lr - model.spike_screen) / model.spike_scale;
+    const double error =
+        std::log(model.spike_prior) + clean_ratio_ll(lr, 0.1, context.price.model.volume_ratios);
     const double p = std::exp(error - stats::log_add(error, real));
     const std::size_t row = analysis.features.row[bar];
     Violation v;

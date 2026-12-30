@@ -6,7 +6,7 @@
   audit is under way: the first cycle led to DQ403's rework for thin names (0.24.0,
   [#78](https://github.com/rtrimble13/dorq/pull/78)). DE-17
   ([#66](https://github.com/rtrimble13/dorq/issues/66)) stays open until the audit
-  measures it. Phase 3 is under way (DE-34 merged, DE-33 and DE-31 built). Tracked in
+  measures it. Phase 3 is under way (DE-34 and DE-33 merged; DE-31 and DE-35 built). Tracked in
   [#40](https://github.com/rtrimble13/dorq/issues/40). The caller's side, in `rtrimble13/fafnir`, is
   `doc/plans/dorq-efficacy.md` there, tracked in fafnir#267.
 - Builds on: the [development plan](dorq-development-plan.md) and the
@@ -169,11 +169,11 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | merged: [#69](https://github.com/rtrimble13/dorq/pull/69), released in 0.22.0 (§4.1) |
 | | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | merged: [#68](https://github.com/rtrimble13/dorq/pull/68), released in 0.19.0 (§4.1) |
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | merged: [#70](https://github.com/rtrimble13/dorq/pull/70), released in 0.21.0 (§4.1) |
-| 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | 🔄 |
+| 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | 🔄 PR #84 |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
-| | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | 🔄 PR #83 |
+| | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | ✅ PR #83 |
 | | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | ✅ PR #82 |
-| | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | ⬜ |
+| | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | 🔄 |
 
 Order: Phase 0 first. After each phase, the caller runs an audit cycle and the bar (§2)
 is re-measured. The next phase starts from that evidence, not from this table.
@@ -452,8 +452,8 @@ is re-measured. The next phase starts from that evidence, not from this table.
     each hole, with none false. Every other code's scores are unchanged.
   - **Effect on the audit: not yet measured.** The caller judged four DQ941 reports on
     0.18.0, one of them right; they are not available here to replay.
-- **2026-12-30.** DE-33 is implemented on `claude/de-33-share-changes`, for 0.26.0, on top
-  of DE-34.
+- **2026-12-30.** DE-33 merged ([#83](https://github.com/rtrimble13/dorq/pull/83)), in
+  0.26.0.
   - A large real step in a count is, half the time, of any size up to a hundredfold
     either way (log-uniform), not N(0, 0.35). A step or a pair of counts is at a clean
     ratio within 0.06 on the log scale (0.1 before), or 2.5 spreads where the line is
@@ -496,6 +496,29 @@ is re-measured. The next phase starts from that evidence, not from this table.
     restated, a broken tie is what an ordinary restatement leaves too.
   - **Effect on the audit: not yet measured.** On 0.18.0 the caller judged DQ932 right
     0.20 of the time and DQ904 0.24.
+
+- **2026-12-30.** DE-35 is implemented on `claude/de-35-constants-in-config`, for 0.28.0,
+  on top of DE-31.
+  - 219 constants are settings now: `[price.model]`, `[coverage.model]`,
+    `[coverage.cohort_model]` and `[statements.model]`. `src/config/model.hpp` declares
+    each once, with its range, and the config file, `config show`, `config_hash` and
+    calibrate all read that one list. The build fails if a member is left off it, and a
+    test fails if doc/constants.md is out of step.
+  - At the defaults the output is that of 0.27.0, byte for byte, `config_hash` included,
+    on 20 dorq-synth universes of five kinds. Numerical guards, iteration limits and
+    window sizes stay compiled in.
+  - `dorq calibrate --constants` fits them by the log loss of the checks' reports, which
+    is the same for every family, and keeps the result only if held-out series agree.
+    Lists, the volume ratios' weights and the cohort table are not fitted.
+  - Synthetic effect: on statements seeds 1-8 the fit moves none to three of 91
+    constants and keeps four fits of eight. On bars seed 1 it moves four of 104, and
+    held-out loss falls from 56.8 to 29.6. The defaults are not changed by it.
+  - Found on the way: the statements' priors fit could be worse than the configured
+    priors. They now stand where no fit does better held out. Fitted on seed i and
+    applied to seed i+1, over 16 seeds, the mean calibration error is 0.049, against
+    0.061 for 0.27.0's fit and 0.048 unfitted.
+  - A profile may set `[statements]`, all but its calibration maps.
+  - **Effect on the audit: none expected** until a caller fits or sets one.
 
 ## 5. Generality rules for this plan
 

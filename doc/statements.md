@@ -200,7 +200,11 @@ dq90 = []                     # DQ90x; dq91 to dq94 likewise. Empty: p_error as 
   configuration error (exit status 2). Without `--items` nothing is checked.
 - The lists and identities are empty by default, so dorq names no vendor's items.
   fafnir's are in `priors/fafnir-statements.toml`.
-- The table is global: a profile does not change it.
+- A [profile](configuration.md#profiles) may set any of it but `[statements.calibration]`
+  for the series it matches, by `sector`, `asset_type` or the rest of its `match`
+  (since 0.28.0, DE-35). Before, the table was global.
+- `[statements.model.*]` holds the models' constants: how much each kind of evidence
+  below counts for ([constants.md](constants.md#statements)).
 - `config_hash` covers the table only where it differs from its defaults, so the
   release that added it changed no existing hash.
 

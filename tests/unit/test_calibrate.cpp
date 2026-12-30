@@ -711,3 +711,55 @@ TEST_CASE("dorq calibrate takes --restore-actions, as check does") {
   CHECK(contains(fit.out, "[priors]"));
   CHECK(contains(fit.out, "pending_distribution = "));
 }
+
+TEST_CASE("DE-35: dorq calibrate --constants moves a constant the labels speak against") {
+  const TempDir dir;
+  const Universe u = universe();
+  const auto path = [&dir](const char* name) { return (dir.path() / name).string(); };
+  const std::string bars = path("bars.csv");
+  const std::string labels = path("labels.jsonl");
+  const std::string config = path("dorq.toml");
+  write_file(bars, u.bars);
+  write_file(labels, u.labels);
+  // A volume model that calls ordinary days' volume spikes.
+  write_file(config,
+             "min_severity = \"info\"\n"
+             "[price.model.volume]\nspike_screen = 0.5\nspike_spreads = 1.0\nspike_quiet = 9.0\n");
+  const auto fit = [&](const char* constants, const char* holdout, const char* threads,
+                       const char* out) {
+    return run_in(dir.path(),
+                  {"calibrate", bars.c_str(), "--labels", labels.c_str(), "--config",
+                   config.c_str(), "--name", "test", "--clean-unlabelled", "--constants", constants,
+                   "--holdout", holdout, "--threads", threads, "--out", out});
+  };
+
+  const Result kept = fit("price.model.volume", "0.5", "2", "fit.toml");
+  INFO(kept.err);
+  REQUIRE(kept.status == 0);
+  const std::string toml = read_text(dir.path() / "fit.toml");
+  INFO(kept.out);
+  CHECK(contains(toml, "# constants: "));
+  CHECK_FALSE(contains(toml, "not kept"));
+  // It is a config file the checks read, with the constants moved and only those.
+  const dorq::Config read = dorq::load_config(dir.path() / "fit.toml");
+  const dorq::VolumeModel& volume = read.price.model.volume;
+  CHECK(volume.spike_spreads + volume.spike_screen > 1.5);
+  CHECK(read.price.model.price.bounce == dorq::PriceModel{}.bounce);
+  // Deterministic, whatever the threads.
+  const Result again = fit("price.model.volume", "0.5", "1", "again.toml");
+  REQUIRE(again.status == 0);
+  CHECK(read_text(dir.path() / "again.toml") == toml);
+
+  // Without --constants nothing is said of them.
+  const Result plain = run_in(dir.path(), {"calibrate", bars.c_str(), "--labels", labels.c_str(),
+                                           "--config", config.c_str(), "--threads", "2"});
+  REQUIRE(plain.status == 0);
+  CHECK_FALSE(contains(plain.out, "constants:"));
+
+  const Result no_holdout = fit("all", "0", "2", "none.toml");
+  CHECK(no_holdout.status == 2);
+  CHECK(contains(no_holdout.err, "--constants needs --holdout"));
+  const Result other_kind = fit("statements.model.identities", "0.3", "2", "none.toml");
+  CHECK(other_kind.status == 2);
+  CHECK(contains(other_kind.err, "is not one of this input's tables: all, price.model"));
+}

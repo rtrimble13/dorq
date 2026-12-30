@@ -51,7 +51,8 @@ struct PriceFeatures {
 // The class prior on daily volatility, by price and dollar volume: penny stocks
 // move more than large caps, and thin names more than liquid ones. A fixed table
 // until `dorq calibrate` (M6) fits one; see doc/checks/DQ201.md.
-[[nodiscard]] double class_volatility(double median_price, double median_dollar_volume) noexcept;
+[[nodiscard]] double class_volatility(double median_price, double median_dollar_volume,
+                                      const PriceModel& model) noexcept;
 
 // The scale a series is judged on: bars always on the log scale; a point series
 // as `transform` says, `auto` taking the log when every value is positive.

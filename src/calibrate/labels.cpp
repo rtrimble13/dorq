@@ -281,6 +281,51 @@ std::vector<Label> read_labels(std::istream& in, const std::string& source) {
   return labels;
 }
 
+bool label_names(const Label& label, std::string_view code) {
+  if (label.expect.empty()) {
+    return true;
+  }
+  std::string_view rest = label.expect;
+  while (!rest.empty()) {
+    const std::size_t bar = rest.find('|');
+    if (rest.substr(0, bar) == code) {
+      return true;
+    }
+    rest = bar == std::string_view::npos ? std::string_view{} : rest.substr(bar + 1);
+  }
+  return false;
+}
+
+bool is_statements_label(const Label& label) {
+  if (label.about_statements()) {
+    return true;
+  }
+  if (label.codes.starts_with("DQ9")) {
+    return true;
+  }
+  std::string_view rest = label.expect;
+  while (!rest.empty()) {
+    const std::size_t bar = rest.find('|');
+    if (rest.substr(0, bar).starts_with("DQ9")) {
+      return true;
+    }
+    rest = bar == std::string_view::npos ? std::string_view{} : rest.substr(bar + 1);
+  }
+  return false;
+}
+
+bool is_held_out(std::string_view series, double share) noexcept {
+  if (!(share > 0.0)) {
+    return false;
+  }
+  std::uint64_t hash = 0xcbf29ce484222325ULL;  // FNV-1a
+  for (const char ch : series) {
+    hash ^= static_cast<unsigned char>(ch);
+    hash *= 0x100000001b3ULL;
+  }
+  return static_cast<double>(hash % 1000) < share * 1000.0;
+}
+
 Restorer::Restorer(const std::vector<Label>& labels, std::vector<Series> restored) {
   for (Series& series : restored) {
     std::string id = series.id;

@@ -202,11 +202,9 @@ double normal_log_pdf(double x, double mean, double sd) noexcept {
   const double z = (x - mean) / sd;
   return -0.5 * z * z - std::log(sd) - 0.5 * std::log(2.0 * std::numbers::pi);
 }
-constexpr double kOrder = 10.0;  // ten times off the usual, either way
 // Daily accruals: small dividends on ex-dates at most this many calendar days apart
-// (a weekend and a holiday), each at most usual / kAccrualShare.
+// (a weekend and a holiday), each at most usual / accrual_share.
 constexpr int kAccrualGapDays = 5;
-constexpr double kAccrualShare = 5.0;
 
 // How a series pays (DQ705): which dividends are daily accruals, and which accrual
 // begins a run of them after regular payments, the change of frequency.
@@ -215,7 +213,7 @@ struct PaymentRegimes {
   std::vector<bool> start;    // the first accrual after a regular payment
 };
 
-PaymentRegimes payment_regimes(const std::vector<DividendAction>& dividends) {
+PaymentRegimes payment_regimes(const std::vector<DividendAction>& dividends, double accrual_share) {
   const std::size_t n = dividends.size();
   PaymentRegimes out{std::vector<bool>(n, false), std::vector<bool>(n, false)};
   // A positive dividend's neighbours on other ex-dates (two rows on one date, a
@@ -252,7 +250,7 @@ PaymentRegimes payment_regimes(const std::vector<DividendAction>& dividends) {
   const double usual = stats::median(std::move(spaced));
   std::vector<bool> small(n);
   for (std::size_t d = 0; d < n; ++d) {
-    small[d] = positive[d] && dividends[d].amount <= usual / kAccrualShare;
+    small[d] = positive[d] && dividends[d].amount <= usual / accrual_share;
   }
   for (std::size_t d = 0; d < n; ++d) {
     out.accrual[d] = small[d] && has_near(d, small);
@@ -293,9 +291,7 @@ struct ExDateMove {
 double slip_posterior(double ratio, const std::vector<double>& others, double usual,
                       double prior_close, double amount, const PriceSettings& settings,
                       std::optional<ExDateMove>& moved) {
-  constexpr double kSlipBroad = 0.1;
-  constexpr double kSlipSpread = 0.05;  // the least spread of a slip's ratio, on the log scale
-  constexpr std::array<double, 3> kSlipPowers = {0.6, 0.3, 0.1};
+  const DividendModel& model = settings.model.dividends;
   constexpr double kLogMost = 3.0 * std::numbers::ln10;  // a thousand times off
   constexpr double kSpan = 2.0 * std::numbers::ln10;     // from ten times off to a thousand
   const double log_ratio = std::log(ratio);
@@ -304,16 +300,17 @@ double slip_posterior(double ratio, const std::vector<double>& others, double us
   for (const double other : others) {
     log_amounts.push_back(std::log(other));
   }
-  const double spread = std::hypot(kSlipSpread, stats::mad(log_amounts));
+  const double spread = std::hypot(model.slip_spread, stats::mad(log_amounts));
   const auto broad = [](double x) {  // anywhere from ten to a thousand times off, either way
     return -std::log(2.0 * kSpan) - std::max(std::fabs(x) - kLogMost, 0.0);
   };
-  double slip = std::log(kSlipBroad) + broad(log_ratio);
-  for (std::size_t k = 0; k < kSlipPowers.size(); ++k) {
+  double slip = std::log(model.slip_broad) + broad(log_ratio);
+  for (std::size_t k = 0; k < model.slip_powers.size(); ++k) {
     const double power = static_cast<double>(k + 1) * std::numbers::ln10;
     for (const double sign : {-1.0, 1.0}) {
-      slip = stats::log_add(slip, std::log((1.0 - kSlipBroad) * kSlipPowers.at(k) / 2.0) +
-                                      normal_log_pdf(log_ratio, sign * power, spread));
+      slip =
+          stats::log_add(slip, std::log((1.0 - model.slip_broad) * model.slip_powers.at(k) / 2.0) +
+                                   normal_log_pdf(log_ratio, sign * power, spread));
     }
   }
   double real = broad(log_ratio);
@@ -467,7 +464,8 @@ std::optional<Violation> judge_dividend(
     const double usual = stats::median(std::move(amounts));
     const double ratio = dividend.amount / usual;
     const double yield_ratio = dividend.amount / prior_close / stats::median(std::move(yields));
-    const auto off = [](double x) { return x >= kOrder || x <= 1.0 / kOrder; };
+    const double screen = settings.model.dividends.screen;
+    const auto off = [screen](double x) { return x >= screen || x <= 1.0 / screen; };
     if (!off(ratio) || !off(yield_ratio) || (ratio > 1.0) != (yield_ratio > 1.0)) {
       return std::nullopt;
     }
@@ -476,7 +474,7 @@ std::optional<Violation> judge_dividend(
     // - The ratio. A slip's is a power of ten, ten to a thousand times either way
     //   (0.6, 0.3 and 0.1 of them), give or take the spread of the series' own
     //   amounts (a slip of a dividend twice the usual is twenty times it), or now
-    //   and then anything else (kSlipBroad). A real one's is anywhere from ten to a
+    //   and then anything else (slip_broad). A real one's is anywhere from ten to a
     //   thousand times off.
     // - The ex-date close. A real dividend comes off the price; after a slip, the
     //   usual amount does. Each a normal about its level, the larger of
@@ -548,7 +546,8 @@ void DividendImplausible::run(const SeriesContext& context, std::vector<Violatio
     return;
   }
   const std::vector<DividendAction>& dividends = context.actions->dividends;
-  const PaymentRegimes regimes = payment_regimes(dividends);
+  const PaymentRegimes regimes =
+      payment_regimes(dividends, context.price.model.dividends.accrual_share);
   for (std::size_t d = 0; d < dividends.size(); ++d) {
     if (std::optional<Violation> v =
             judge_dividend(context.series, dividends, context.actions->splits, d, regimes,

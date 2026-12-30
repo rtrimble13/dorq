@@ -43,35 +43,13 @@ ValueHypothesis ValueFinding::error() const noexcept {
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr double kNu = 5.0;     // the predictive's degrees of freedom: tails heavier than normal
-constexpr double kTail = 1e-3;  // screening: a predictive tail probability below this
-constexpr double kRatio = 5.0;  // screening: this far from both neighbours
-// A step between two periods at a power of ten, to within this in log10 (a factor of
-// two either way), is a unit step.
-constexpr double kPowerTolerance = 0.3;
+// The models' constants are [statements.model.values]' and [statements.model.structure]'s
+// (config/model.hpp).
 constexpr std::array<int, 4> kPowers{3, -3, 6, -6};
-constexpr double kBadScale = 1.0;       // a bad value's spread around the prediction (asinh scale)
-constexpr double kUnusual = 4.0;        // |residual| / scale: another item that moved too
 constexpr std::ptrdiff_t kWindow = 12;  // periods either side of the local scale
 constexpr std::size_t kMinValues = 4;   // an item judged in a line has this many values
-constexpr double kOutlier = 5.0;  // |residual| / scale: left out of the next pass's predictions
 constexpr int kPasses = 4;
 constexpr std::size_t kNear = 5;  // positions either side an outlier must be the worst of
-// The evidence's log Bayes factors. dorq's defaults, as DQ2xx's are, until DR-0911
-// fits them.
-constexpr double kMovesWithOthers = 3.0;  // other items of the row moved too: a real event
-constexpr double kMovesAlone = 1.0;
-constexpr double kRowMoved = 8.0;        // against a single wrong value
-constexpr double kSubtotalMoves = 6.0;   // a subtotal of the row moved by the same amount
-constexpr double kHolds = 4.0;           // the level holds in the next period: a real step
-constexpr double kReverts = 1.0;         // the next period goes back
-constexpr double kIdentityRepair = 4.0;  // an identity fails, and holds with the repair
-constexpr double kIdentityHolds = 6.0;   // an identity holds with the stored value
-constexpr double kQuarterRepair = 3.0;   // the year's quarters sum to it once repaired
-constexpr double kQuarterHolds = 2.0;
-constexpr double kSignHistory = 2.0;  // the item has the other sign in nearly every period
-constexpr double kPairedEra = 0.98;   // p(unit_error) of a run between two unit steps
-constexpr double kOpenEra = 0.85;     // ... of one step with no step back
 
 constexpr std::ptrdiff_t kNone = -1;
 
@@ -306,16 +284,16 @@ struct Track {
   bool ready = false;        // enough values to judge
 };
 
-int step_power(double from, double to) {
+int step_power(double from, double to, double tolerance) {
   if (!usable(from) || !usable(to) || std::signbit(from) != std::signbit(to)) {
     return 0;
   }
   const double l = std::log10(std::fabs(to / from));
   for (const int k : {3, 6}) {
-    if (std::fabs(l - k) < kPowerTolerance) {
+    if (std::fabs(l - k) < tolerance) {
       return k;
     }
-    if (std::fabs(l + k) < kPowerTolerance) {
+    if (std::fabs(l + k) < tolerance) {
       return -k;
     }
   }
@@ -382,7 +360,7 @@ double level_of(const Track& t, std::size_t from, std::size_t to) {
 // Whether a run is at its power of ten against the periods either side as a
 // whole, not only at its two edges: its median level, put right, is theirs. A
 // volatile item steps by a thousand now and then, and steps back elsewhere.
-bool era_holds(const Track& t, const Era& e) {
+bool era_holds(const Track& t, const Era& e, double tolerance) {
   const std::size_t n = t.x.size();
   if (e.item != kNoItem) {
     // One item's run: the item keeps one sign through it and the periods either side,
@@ -407,7 +385,7 @@ bool era_holds(const Track& t, const Era& e) {
     }
   }
   if (!std::isfinite(inside) || outside.empty() ||
-      std::fabs(inside - e.power - middle(std::move(outside))) >= kPowerTolerance) {
+      std::fabs(inside - e.power - middle(std::move(outside))) >= tolerance) {
     return false;
   }
   // An item that sits at the run's level in periods outside it too is one whose
@@ -438,7 +416,8 @@ double tracks_level(const std::vector<Track>& tracks, std::size_t from, std::siz
 
 // `other_level` is the company's other statements' median log10 magnitude: with one
 // step and no step back, the side further from it is the wrong one.
-std::vector<Era> row_eras(const Line& line, const std::vector<Track>& tracks, double other_level) {
+std::vector<Era> row_eras(const Line& line, const std::vector<Track>& tracks, double other_level,
+                          double tolerance) {
   std::vector<Step> steps;
   std::vector<Step> weak;
   for (std::size_t p = 1; p < line.size(); ++p) {
@@ -450,7 +429,7 @@ std::vector<Era> row_eras(const Line& line, const std::vector<Track>& tracks, do
     for (const Track& t : tracks) {
       if (usable(t.x[p - 1]) && usable(t.x[p])) {
         ++present;
-        if (const int k = step_power(t.x[p - 1], t.x[p]); k != 0) {
+        if (const int k = step_power(t.x[p - 1], t.x[p], tolerance); k != 0) {
           ++count[k];
         }
       }
@@ -495,7 +474,7 @@ std::vector<Era> row_eras(const Line& line, const std::vector<Track>& tracks, do
     for (const Track& t : tracks) {
       if (std::isfinite(level_of(t, e.first, e.last))) {
         ++judged;
-        if (era_holds(t, e)) {
+        if (era_holds(t, e, tolerance)) {
           ++held;
         }
       }
@@ -509,18 +488,18 @@ std::vector<Era> row_eras(const Line& line, const std::vector<Track>& tracks, do
 
 // One item's run of two or more values at a power of ten, outside the row eras. A
 // single value is the value model's to judge; an unpaired step, a real change's.
-std::vector<Era> item_eras(const Line& line, const Track& t) {
+std::vector<Era> item_eras(const Line& line, const Track& t, double tolerance) {
   std::vector<Step> steps;
   for (std::size_t p = 1; p < line.size(); ++p) {
     if (line.prev[p] != kNone && !t.in_era[p] && !t.in_era[p - 1]) {
-      if (const int k = step_power(t.x[p - 1], t.x[p]); k != 0) {
+      if (const int k = step_power(t.x[p - 1], t.x[p], tolerance); k != 0) {
         steps.push_back({p, k, 1, 1});
       }
     }
   }
   std::vector<Era> eras;
   for (const Era& e : pair_steps(steps, line.size(), t.item)) {
-    if (!e.open && e.last - e.first >= 2 && era_holds(t, e)) {
+    if (!e.open && e.last - e.first >= 2 && era_holds(t, e, tolerance)) {
       eras.push_back(e);
     }
   }
@@ -670,7 +649,7 @@ Track track_of(const Line& line, const StatementRows& st, std::size_t k) {
 // Predictions and scales, made robust to the outliers themselves: each pass leaves
 // out of every prediction the values the last pass found far from theirs, so that
 // one bad value does not make its neighbours look bad too.
-void prepare(const Line& line, Track& t, const StatementPriors& priors) {
+void prepare(const Line& line, Track& t, const StatementPriors& priors, double most) {
   const std::size_t n = line.size();
   std::vector<double> magnitudes;
   std::size_t zeros = 0;
@@ -721,7 +700,7 @@ void prepare(const Line& line, Track& t, const StatementPriors& priors) {
     bool changed = false;
     for (std::size_t p = 0; p < n; ++p) {
       const double score = std::fabs(r[p]) / t.sigma[p];
-      if (outlier[p] || !std::isfinite(score) || score <= kOutlier) {
+      if (outlier[p] || !std::isfinite(score) || score <= most) {
         continue;
       }
       bool worst = true;
@@ -773,6 +752,7 @@ double expected_of(const Track& t, std::size_t p) { return t.s * std::sinh(t.pre
 // the volatile ones too); and whether a subtotal moved by the same amount.
 void co_movement(const ViewContext& vc, const std::vector<Track>& tracks, std::size_t self,
                  std::size_t p, Scores& sc) {
+  const ValueModel& model = vc.settings.model.values;
   const Track& t = tracks[self];
   const double change = t.x[p] - expected_of(t, p);
   const double factor = t.x[p] / expected_of(t, p);
@@ -788,7 +768,7 @@ void co_movement(const ViewContext& vc, const std::vector<Track>& tracks, std::s
     const double other = o.x[p] / expected_of(o, p);
     const bool same_factor = std::fabs(std::log(factor)) > std::log(1.4) && other > 0.0 &&
                              factor > 0.0 && std::fabs(std::log(other / factor)) < std::log(1.3);
-    if (std::fabs(o.z[p] - o.pred[p]) > kUnusual * o.sigma[p] || same_factor) {
+    if (std::fabs(o.z[p] - o.pred[p]) > model.unusual * o.sigma[p] || same_factor) {
       ++moved;
     }
     const double moved_by = o.x[p] - expected_of(o, p);
@@ -797,42 +777,42 @@ void co_movement(const ViewContext& vc, const std::vector<Track>& tracks, std::s
     }
   }
   if (subtotal) {
-    add_evidence(sc, ValueHypothesis::kRealChange, kSubtotalMoves, "subtotal_moves", true);
+    add_evidence(sc, ValueHypothesis::kRealChange, model.subtotal_moves, "subtotal_moves", true);
   }
   const auto value = static_cast<std::int64_t>(moved);
   if (judged >= 3 && moved >= 2 && 5 * moved >= judged) {
     // Several items moving at once is the row's doing, not one value's: a real event,
     // or a row stored wrong (a copy, a year to date), which other checks judge. The
     // faults this model names leave the rest of the row as it was.
-    const double against = kRowMoved;
+    const double against = model.row_moved;
     const std::string note = std::to_string(moved) + " of " + std::to_string(judged) + " items";
-    add_evidence(sc, ValueHypothesis::kRealChange, kMovesWithOthers, "moves_with_others", value,
-                 note);
+    add_evidence(sc, ValueHypothesis::kRealChange, model.moves_with_others, "moves_with_others",
+                 value, note);
     for (std::size_t h = 1; h < 4; ++h) {
       sc.log.at(h) -= against;
     }
   } else if (judged >= 2 && moved == 0) {
-    add_evidence(sc, ValueHypothesis::kRealChange, -kMovesAlone, "moves_alone", value);
+    add_evidence(sc, ValueHypothesis::kRealChange, -model.moves_alone, "moves_alone", value);
   }
 }
 
 // The value against the periods before it and after it alone: a step that holds,
 // or one value that the next period takes back.
-void level(const Track& t, std::size_t p, Scores& sc) {
+void level(const Track& t, std::size_t p, const ValueModel& model, Scores& sc) {
   const double db = t.z[p] - t.before[p];
   const double da = t.z[p] - t.after[p];
   const double s = t.sigma[p];
   if (!std::isfinite(db) || !std::isfinite(da)) {
     return;
   }
-  if (std::fabs(db) > kUnusual * s && std::fabs(da) < std::max(3.0 * s, 0.3 * std::fabs(db))) {
-    add_evidence(sc, ValueHypothesis::kRealChange, kHolds, "level_holds", true);
+  if (std::fabs(db) > model.unusual * s && std::fabs(da) < std::max(3.0 * s, 0.3 * std::fabs(db))) {
+    add_evidence(sc, ValueHypothesis::kRealChange, model.holds, "level_holds", true);
     for (std::size_t h = 1; h < 4; ++h) {
-      sc.log.at(h) -= kHolds - 1.0;
+      sc.log.at(h) -= model.holds - 1.0;
     }
-  } else if (std::fabs(db) > kUnusual * s && std::fabs(da) > kUnusual * s &&
+  } else if (std::fabs(db) > model.unusual * s && std::fabs(da) > model.unusual * s &&
              std::signbit(db) == std::signbit(da)) {
-    add_evidence(sc, ValueHypothesis::kRealChange, -kReverts, "reverts", true);
+    add_evidence(sc, ValueHypothesis::kRealChange, -model.reverts, "reverts", true);
   }
 }
 
@@ -841,6 +821,7 @@ void level(const Track& t, std::size_t p, Scores& sc) {
 // is evidence for that repair.
 void identities(const ViewContext& vc, const Track& t, std::size_t i, double x, double pred,
                 double sigma, Scores& sc, bool signs) {
+  const ValueModel& model = vc.settings.model.values;
   const StatementRows& st = vc.series.statements;
   bool held = false;
   std::array<bool, 4> repaired{};
@@ -855,7 +836,7 @@ void identities(const ViewContext& vc, const Track& t, std::size_t i, double x, 
     if (stored->holds()) {
       if (!held) {
         // A single wrong value breaks every identity it is a term of.
-        add_evidence(sc, ValueHypothesis::kRealChange, kIdentityHolds, "identity_holds",
+        add_evidence(sc, ValueHypothesis::kRealChange, model.identity_holds, "identity_holds",
                      terms.identity->name);
       }
       held = true;
@@ -877,7 +858,7 @@ void identities(const ViewContext& vc, const Track& t, std::size_t i, double x, 
         continue;
       }
       if (h == ValueHypothesis::kBadValue &&
-          std::fabs(z_needed - pred) > std::max(kUnusual * sigma, 0.3)) {
+          std::fabs(z_needed - pred) > std::max(model.unusual * sigma, 0.3)) {
         continue;  // the identity's value does not fit the periods around it either
       }
       const std::optional<Gap> after = identity_gap(st, terms, vc.settings, i, t.item, v);
@@ -886,7 +867,7 @@ void identities(const ViewContext& vc, const Track& t, std::size_t i, double x, 
         if (h == ValueHypothesis::kBadValue) {
           sc.repaired_bad = needed;
         }
-        add_evidence(sc, h, kIdentityRepair, "identity_repair", terms.identity->name);
+        add_evidence(sc, h, model.identity_repair, "identity_repair", terms.identity->name);
       }
     }
   }
@@ -913,6 +894,7 @@ std::vector<double> implied_values(const ViewContext& vc, const Track& t, std::s
 // The fiscal year's quarters against its year (a flow, with --items).
 void quarter_sum(const ViewContext& vc, const Track& t, std::size_t i, double x, double expected,
                  Scores& sc, bool signs) {
+  const ValueModel& model = vc.settings.model.values;
   const StatementRows& st = vc.series.statements;
   const Years& years = vc.years.at(static_cast<std::size_t>(st.statement[i]));
   const std::optional<Gap> stored = quarter_gap(st, years, vc.settings, i, t.item, x);
@@ -920,7 +902,7 @@ void quarter_sum(const ViewContext& vc, const Track& t, std::size_t i, double x,
     return;
   }
   if (stored->holds()) {
-    add_evidence(sc, ValueHypothesis::kRealChange, kQuarterHolds, "quarter_sum_holds", true);
+    add_evidence(sc, ValueHypothesis::kRealChange, model.quarter_holds, "quarter_sum_holds", true);
     return;
   }
   const std::array<std::pair<ValueHypothesis, double>, 3> repairs{
@@ -939,7 +921,7 @@ void quarter_sum(const ViewContext& vc, const Track& t, std::size_t i, double x,
     }
     const std::optional<Gap> after = quarter_gap(st, years, vc.settings, i, t.item, v);
     if (after && after->holds()) {
-      add_evidence(sc, h, kQuarterRepair, "quarter_sum_repair", true);
+      add_evidence(sc, h, model.quarter_repair, "quarter_sum_repair", true);
     }
   }
 }
@@ -974,10 +956,11 @@ std::array<double, 4> softmax(const std::array<double, 4>& log) {
 }
 
 // Whether position p of the track is worth judging: screening (plan section 4.1).
-bool screened(const Line& line, const Track& t, std::size_t p, bool signs) {
+bool screened(const Line& line, const Track& t, std::size_t p, bool signs,
+              const ValueModel& model) {
   const double x = t.x[p];
   const double r = t.z[p] - t.pred[p];
-  if (stats::student_t_two_sided_tail(r / t.sigma[p], kNu) < kTail) {
+  if (stats::student_t_two_sided_tail(r / t.sigma[p], model.tail_dof) < model.screen_tail) {
     return true;
   }
   const double before = at(t.x, line.prev[p]);
@@ -985,8 +968,8 @@ bool screened(const Line& line, const Track& t, std::size_t p, bool signs) {
   if (usable(before) && usable(after)) {
     const double a = x / before;
     const double b = x / after;
-    if ((a >= kRatio && b >= kRatio) ||
-        (a > 0.0 && a <= 1.0 / kRatio && b > 0.0 && b <= 1.0 / kRatio)) {
+    if ((a >= model.screen_ratio && b >= model.screen_ratio) ||
+        (a > 0.0 && a <= 1.0 / model.screen_ratio && b > 0.0 && b <= 1.0 / model.screen_ratio)) {
       return true;
     }
     if (signs && std::signbit(before) == std::signbit(after) &&
@@ -1000,6 +983,7 @@ bool screened(const Line& line, const Track& t, std::size_t p, bool signs) {
 std::optional<ValueFinding> judge(const ViewContext& vc, const Line& line,
                                   const std::vector<Track>& tracks, std::size_t self, std::size_t p,
                                   const std::vector<bool>& explained) {
+  const ValueModel& model = vc.settings.model.values;
   const Track& t = tracks[self];
   if (explained[p]) {
     return std::nullopt;  // a row the quarterly structure explains (DQ914, DQ916)
@@ -1015,7 +999,7 @@ std::optional<ValueFinding> judge(const ViewContext& vc, const Line& line,
   // A sign is judged on an item that keeps one: the other sign in at least 19 of
   // every 20 of its other periods.
   const bool signs = vc.have_items && info.signs && same_sign_share(t, p) <= 0.05;
-  if (!screened(line, t, p, signs)) {
+  if (!screened(line, t, p, signs, model)) {
     return std::nullopt;
   }
   const StatementPriors& priors = vc.settings.priors;
@@ -1023,18 +1007,19 @@ std::optional<ValueFinding> judge(const ViewContext& vc, const Line& line,
   Scores sc;
   // A real change is mostly small, and sometimes as large as an error: as often as
   // the item's other values are far from their predictions.
-  const double wide = std::max(kBadScale, 4 * sigma);
+  const double wide = std::max(model.bad_scale, 4 * sigma);
   const double large = (static_cast<double>(t.outliers > 0 ? t.outliers - 1 : 0) + 0.1) /
                        (static_cast<double>(t.judged) + 10.0);
   // The log likelihood of a true residual under the real-change model: what the
   // value is under real_change, and what its repair is under an error.
   const auto real_like = [&](double residual) {
-    return std::log((1.0 - large) * std::exp(stats::student_t_log_pdf(residual, kNu, sigma)) +
-                    large * std::exp(stats::student_t_log_pdf(residual, kNu, wide)));
+    return std::log((1.0 - large) *
+                        std::exp(stats::student_t_log_pdf(residual, model.tail_dof, sigma)) +
+                    large * std::exp(stats::student_t_log_pdf(residual, model.tail_dof, wide)));
   };
   sc.log.at(0) =
       std::log(1.0 - priors.bad_value - priors.unit_error - priors.sign_error) + real_like(r);
-  sc.log.at(1) = std::log(priors.bad_value) + stats::student_t_log_pdf(r, kNu, wide);
+  sc.log.at(1) = std::log(priors.bad_value) + stats::student_t_log_pdf(r, model.tail_dof, wide);
   // A unit error is the stored value at a power of ten of the expected one, and a
   // sign error its negative, each to within a factor of two: an expected value near
   // zero names neither.
@@ -1048,9 +1033,9 @@ std::optional<ValueFinding> judge(const ViewContext& vc, const Line& line,
   const double usual = std::log10(std::fabs(x) / t.s);
   const std::vector<double> implied = implied_values(vc, t, line.rows[p], x);
   for (const int k : kPowers) {
-    const bool near_expected = ratio > 0.0 && std::fabs(magnitude - k) < kPowerTolerance;
+    const bool near_expected = ratio > 0.0 && std::fabs(magnitude - k) < model.power_tolerance;
     const bool near_usual =
-        (ratio <= 0.0 || std::fabs(expected) < t.s) && std::fabs(usual - k) < kPowerTolerance;
+        (ratio <= 0.0 || std::fabs(expected) < t.s) && std::fabs(usual - k) < model.power_tolerance;
     const bool near_identity = std::any_of(implied.begin(), implied.end(), [&](double v) {
       return usable(v) && std::fabs(v - x / pow10(k)) <= 0.05 * std::fabs(v);
     });
@@ -1061,20 +1046,20 @@ std::optional<ValueFinding> judge(const ViewContext& vc, const Line& line,
     sc.log.at(2) = std::log(priors.unit_error) + real_like(rk);
     sc.power = k;
   }
-  sc.log.at(3) = signs && ratio < 0.0 && std::fabs(magnitude) < kPowerTolerance
+  sc.log.at(3) = signs && ratio < 0.0 && std::fabs(magnitude) < model.power_tolerance
                      ? std::log(priors.sign_error) + real_like(std::asinh(-x / t.s) - pred)
                      : -std::numeric_limits<double>::infinity();
   sc.evidence.push_back({"predictive", r / sigma, 0.0, "residual / scale, asinh scale"});
 
   const std::size_t i = line.rows[p];
   co_movement(vc, tracks, self, p, sc);
-  level(t, p, sc);
+  level(t, p, model, sc);
   identities(vc, t, i, x, pred, sigma, sc, signs);
   if (vc.have_items && info.flow) {
     quarter_sum(vc, t, i, x, expected, sc, signs);
   }
   if (signs) {
-    add_evidence(sc, ValueHypothesis::kSignError, kSignHistory, "sign_history",
+    add_evidence(sc, ValueHypothesis::kSignError, model.sign_history, "sign_history",
                  same_sign_share(t, p));
   }
 
@@ -1105,7 +1090,7 @@ std::optional<ValueFinding> judge(const ViewContext& vc, const Line& line,
   return f;
 }
 
-ValueFinding era_finding(const Line& line, const Era& e) {
+ValueFinding era_finding(const Line& line, const Era& e, const ValueModel& model) {
   ValueFinding f;
   f.scope = e.item == kNoItem && e.last - e.first == 1 ? ValueScope::kRow : ValueScope::kEra;
   f.row = line.rows[e.first];
@@ -1115,7 +1100,7 @@ ValueFinding era_finding(const Line& line, const Era& e) {
   f.items = e.items;
   f.power = e.power;
   f.open = e.open;
-  const double p = e.open ? kOpenEra : kPairedEra;
+  const double p = e.open ? model.open_era : model.paired_era;
   f.posterior = {1.0 - p, 0.0, p, 0.0};
   f.provisional = e.last == line.size();
   const std::string note =
@@ -1128,13 +1113,6 @@ ValueFinding era_finding(const Line& line, const Era& e) {
 
 // ---------------------------------------------------------------------------
 // The quarterly structure (DR-0907): DQ914, DQ915 and DQ916.
-
-constexpr double kCopyPrior = 0.001;        // a row copied from the one before
-constexpr double kAbsentPrior = 0.002;      // a value the vendor wrote 0 for
-constexpr double kNeverAbsentPrior = 0.05;  // ... of an item in never_absent
-constexpr double kStructureReport = 0.2;    // below this, no finding
-constexpr double kAtLevel = 1.0;            // a zero's neighbours at the item's usual level
-constexpr double kSubtotalsStill = 2.0;     // subtotals that would show the drop did not move
 
 // P(N >= m) for N ~ Poisson(lambda).
 double poisson_tail(double lambda, std::size_t m) {
@@ -1174,6 +1152,7 @@ ValueFinding structure_finding(ValueKind kind, ValueScope scope, std::size_t row
 // in this series.
 void copied_rows(const ViewContext& vc, const Line& line, const std::vector<Track>& tracks,
                  std::vector<bool>& explained, std::vector<ValueFinding>& out) {
+  const StructureModel& structure = vc.settings.model.structure;
   std::vector<std::size_t> repeats(tracks.size(), 0);
   std::vector<std::size_t> pairs(tracks.size(), 0);
   for (std::size_t j = 0; j < tracks.size(); ++j) {
@@ -1219,8 +1198,9 @@ void copied_rows(const ViewContext& vc, const Line& line, const std::vector<Trac
       continue;
     }
     const double tail = poisson_tail(lambda, equal);
-    const double p_copy = kCopyPrior / (kCopyPrior + (1.0 - kCopyPrior) * tail);
-    if (p_copy < kStructureReport) {
+    const double p_copy =
+        structure.copy_prior / (structure.copy_prior + (1.0 - structure.copy_prior) * tail);
+    if (p_copy < structure.report) {
       continue;
     }
     ValueFinding f = structure_finding(ValueKind::kCopied, ValueScope::kRow, line.rows[p], p_copy);
@@ -1429,9 +1409,10 @@ void vote_flow(const std::vector<double>& column, std::size_t annual,
 bool most_of(std::size_t fit, std::size_t judged) { return fit >= 3 && 2 * fit >= judged; }
 
 ValueFinding holds_year_finding(std::size_t row, std::size_t fit, std::size_t judged,
-                                std::int32_t fiscal_year) {
-  ValueFinding f = structure_finding(ValueKind::kAnnualInQuarter, ValueScope::kRow, row,
-                                     3 * fit >= 2 * judged ? 0.95 : 0.9);
+                                std::int32_t fiscal_year, const StructureModel& structure) {
+  ValueFinding f =
+      structure_finding(ValueKind::kAnnualInQuarter, ValueScope::kRow, row,
+                        3 * fit >= 2 * judged ? structure.year_most : structure.year_some);
   f.items = fit;
   f.present = judged;
   f.fiscal_year = fiscal_year;
@@ -1443,7 +1424,8 @@ ValueFinding holds_year_finding(std::size_t row, std::size_t fit, std::size_t ju
 
 // The year's quarters to date, Q`first` to Q`last` (those in force), from `votes`.
 ValueFinding to_date_finding(const std::array<std::optional<std::size_t>, 4>& by_quarter, int first,
-                             int last, const YearVotes& votes, std::int32_t fiscal_year) {
+                             int last, const YearVotes& votes, std::int32_t fiscal_year,
+                             const StructureModel& structure) {
   const bool q4 = by_quarter[3].has_value();
   const std::size_t fit = votes.ties.at(static_cast<std::size_t>(last));
   while (!by_quarter.at(static_cast<std::size_t>(first) - 1)) {
@@ -1452,8 +1434,9 @@ ValueFinding to_date_finding(const std::array<std::optional<std::size_t>, 4>& by
   // The caller's `last` is in force, so the loop stops at it at the latest.
   const std::size_t from = by_quarter.at(static_cast<std::size_t>(first) - 1).value_or(0);
   const std::size_t to = by_quarter.at(static_cast<std::size_t>(last) - 1).value_or(from);
-  // Without Q4 the case rests on the quarters' signs, not a tie: 0.9 at most.
-  const double p = q4 && 3 * fit >= 2 * votes.judged ? 0.97 : 0.9;
+  // Without Q4 the case rests on the quarters' signs, not a tie: cumulative_some at most.
+  const double p =
+      q4 && 3 * fit >= 2 * votes.judged ? structure.cumulative_most : structure.cumulative_some;
   ValueFinding f = structure_finding(ValueKind::kCumulative,
                                      from == to ? ValueScope::kRow : ValueScope::kEra, from, p);
   f.last_row = to;
@@ -1478,7 +1461,7 @@ ValueFinding to_date_finding(const std::array<std::optional<std::size_t>, 4>& by
 // What a year's votes say: its DQ916 finding, or none.
 std::optional<ValueFinding> year_finding(
     const std::array<std::optional<std::size_t>, 4>& by_quarter, const YearVotes& votes,
-    std::int32_t fiscal_year) {
+    std::int32_t fiscal_year, const StructureModel& structure) {
   // The latest quarter to date with most flows tied (the later on a tie).
   int last = 0;
   for (int k = 4; k >= 2; --k) {
@@ -1500,9 +1483,9 @@ std::optional<ValueFinding> year_finding(
     if (last == 4 && !chain) {
       // Q4 alone holds the year: a quarter holding its year.
       return holds_year_finding(by_quarter[3].value_or(0), votes.ties.at(lk), votes.judged,
-                                fiscal_year);
+                                fiscal_year, structure);
     }
-    return to_date_finding(by_quarter, chain ? 2 : last, last, votes, fiscal_year);
+    return to_date_finding(by_quarter, chain ? 2 : last, last, votes, fiscal_year, structure);
   }
   if (!by_quarter[3] || !std::all_of(by_quarter.begin(), by_quarter.end(),
                                      [](const auto& r) { return r.has_value(); })) {
@@ -1512,7 +1495,7 @@ std::optional<ValueFinding> year_finding(
   for (std::size_t k = 0; k < 3; ++k) {
     const std::optional<std::size_t>& row = by_quarter.at(k);
     if (row && most_of(votes.holds_year.at(k), votes.judged)) {
-      return holds_year_finding(*row, votes.holds_year.at(k), votes.judged, fiscal_year);
+      return holds_year_finding(*row, votes.holds_year.at(k), votes.judged, fiscal_year, structure);
     }
   }
   return std::nullopt;
@@ -1549,7 +1532,8 @@ void cumulative_years(const ViewContext& vc, const Line& line, const std::vector
         vote_flow(st.items[t.item], annual.front(), *by_quarter, vc.settings, votes);
       }
     }
-    std::optional<ValueFinding> f = year_finding(*by_quarter, votes, fiscal_year);
+    std::optional<ValueFinding> f =
+        year_finding(*by_quarter, votes, fiscal_year, vc.settings.model.structure);
     if (!f) {
       continue;
     }
@@ -1583,6 +1567,8 @@ struct ZeroCase {
 // much, where a value the filing did not carry leaves them as filed.
 void zero_subtotals(const ViewContext& vc, const std::vector<Track>& tracks, const Track& t,
                     std::size_t p, ZeroCase& z) {
+  const ValueModel& model = vc.settings.model.values;
+  const StructureModel& structure = vc.settings.model.structure;
   const double drop = -z.finding.expected;
   bool moved = false;
   bool unmoved = true;      // every subtotal that would show the drop stayed put
@@ -1603,11 +1589,11 @@ void zero_subtotals(const ViewContext& vc, const std::vector<Track>& tracks, con
     }
   }
   if (moved) {
-    z.log_real += kSubtotalMoves;
-    z.finding.evidence.push_back({"subtotal_moves", true, -kSubtotalMoves, ""});
+    z.log_real += model.subtotal_moves;
+    z.finding.evidence.push_back({"subtotal_moves", true, -model.subtotal_moves, ""});
   } else if (visible >= 2 && unmoved) {
-    z.log_absent += kSubtotalsStill;
-    z.finding.evidence.push_back({"subtotals_unmoved", true, kSubtotalsStill, ""});
+    z.log_absent += structure.subtotals_still;
+    z.finding.evidence.push_back({"subtotals_unmoved", true, structure.subtotals_still, ""});
   }
 }
 
@@ -1615,6 +1601,7 @@ void zero_subtotals(const ViewContext& vc, const std::vector<Track>& tracks, con
 // that fails and needs a value that fits the periods around it, that it is absent.
 void zero_identities(const ViewContext& vc, const Track& t, std::size_t p, std::size_t i,
                      ZeroCase& z) {
+  const ValueModel& model = vc.settings.model.values;
   const StatementRows& st = vc.series.statements;
   bool held = false;
   for (const IdentityTerms& terms : vc.identities) {
@@ -1631,21 +1618,24 @@ void zero_identities(const ViewContext& vc, const Track& t, std::size_t p, std::
       continue;
     }
     const double needed = -g->gap / terms.signs[static_cast<std::size_t>(it - terms.items.begin())];
-    if (std::fabs(std::asinh(needed / t.s) - t.pred[p]) <= std::max(kUnusual * t.sigma[p], 0.3)) {
-      z.log_absent += kIdentityRepair;
+    if (std::fabs(std::asinh(needed / t.s) - t.pred[p]) <=
+        std::max(model.unusual * t.sigma[p], 0.3)) {
+      z.log_absent += model.identity_repair;
       z.finding.repaired = needed;
-      z.finding.evidence.push_back({"identity_repair", terms.identity->name, kIdentityRepair, ""});
+      z.finding.evidence.push_back(
+          {"identity_repair", terms.identity->name, model.identity_repair, ""});
     }
   }
   if (held) {
-    z.log_real += kIdentityHolds;
-    z.finding.evidence.push_back({"identity_holds", true, -kIdentityHolds, ""});
+    z.log_real += model.identity_holds;
+    z.finding.evidence.push_back({"identity_holds", true, -model.identity_holds, ""});
   }
 }
 
 // The year's quarters against the year with the 0 (a flow, with --items).
 void zero_quarter_sum(const ViewContext& vc, const Track& t, std::size_t p, std::size_t i,
                       ZeroCase& z) {
+  const ValueModel& model = vc.settings.model.values;
   const StatementRows& st = vc.series.statements;
   if (!vc.have_items || !vc.info[t.item].flow) {
     return;
@@ -1656,14 +1646,14 @@ void zero_quarter_sum(const ViewContext& vc, const Track& t, std::size_t p, std:
     return;
   }
   if (g->holds()) {
-    z.log_real += kQuarterHolds;
-    z.finding.evidence.push_back({"quarter_sum_holds", true, -kQuarterHolds, ""});
+    z.log_real += model.quarter_holds;
+    z.finding.evidence.push_back({"quarter_sum_holds", true, -model.quarter_holds, ""});
     return;
   }
   const double needed = st.period_type[i] == PeriodType::kAnnual ? g->gap : -g->gap;
   if (std::fabs(std::asinh(needed / t.s) - t.pred[p]) <= 0.3) {
-    z.log_absent += kQuarterRepair;
-    z.finding.evidence.push_back({"quarter_sum_repair", true, kQuarterRepair, ""});
+    z.log_absent += model.quarter_repair;
+    z.finding.evidence.push_back({"quarter_sum_repair", true, model.quarter_repair, ""});
   }
 }
 
@@ -1671,6 +1661,8 @@ void zero_quarter_sum(const ViewContext& vc, const Track& t, std::size_t p, std:
 std::optional<ValueFinding> judge_zero(const ViewContext& vc, const Line& line,
                                        const std::vector<Track>& tracks, const Track& t,
                                        std::size_t p, double zero_rate, bool never) {
+  const ValueModel& model = vc.settings.model.values;
+  const StructureModel& structure = vc.settings.model.structure;
   ZeroCase z;
   z.finding = structure_finding(ValueKind::kAbsentZero, ValueScope::kValue, line.rows[p], 0.0);
   ValueFinding& f = z.finding;
@@ -1681,14 +1673,14 @@ std::optional<ValueFinding> judge_zero(const ViewContext& vc, const Line& line,
   // falling to 0 or past it is, by the real-change model (a balance that runs down
   // to nothing, or an item as volatile as its level).
   const double sigma = t.sigma[p];
-  const double wide = std::max(kBadScale, 4 * sigma);
+  const double wide = std::max(model.bad_scale, 4 * sigma);
   const double large =
       (static_cast<double>(t.outliers) + 0.1) / (static_cast<double>(t.judged) + 10.0);
   const double reach = -std::fabs(t.pred[p]);
-  const double to_zero = (1.0 - large) * stats::student_t_cdf(reach / sigma, kNu) +
-                         large * stats::student_t_cdf(reach / wide, kNu);
+  const double to_zero = (1.0 - large) * stats::student_t_cdf(reach / sigma, model.tail_dof) +
+                         large * stats::student_t_cdf(reach / wide, model.tail_dof);
   const double real_chance = zero_rate + (1.0 - zero_rate) * to_zero;
-  z.log_absent = std::log(never ? kNeverAbsentPrior : kAbsentPrior);
+  z.log_absent = std::log(never ? structure.never_absent_prior : structure.absent_prior);
   z.log_real = std::log(real_chance);
   if (never) {
     f.evidence.push_back({"never_absent", true, 0.0, ""});
@@ -1698,13 +1690,13 @@ std::optional<ValueFinding> judge_zero(const ViewContext& vc, const Line& line,
   zero_subtotals(vc, tracks, t, p, z);
   // Reported at its level either side, not running down to 0.
   if (std::min(std::fabs(at(t.x, line.prev[p])), std::fabs(at(t.x, line.next[p]))) >= 0.5 * t.s) {
-    z.log_absent += kAtLevel;
-    f.evidence.push_back({"reported_at_level", true, kAtLevel, ""});
+    z.log_absent += structure.at_level;
+    f.evidence.push_back({"reported_at_level", true, structure.at_level, ""});
   }
   zero_identities(vc, t, p, line.rows[p], z);
   zero_quarter_sum(vc, t, p, line.rows[p], z);
   const double p_absent = 1.0 / (1.0 + std::exp(z.log_real - z.log_absent));
-  if (p_absent < kStructureReport) {
+  if (p_absent < structure.report) {
     return std::nullopt;
   }
   f.posterior = {1.0 - p_absent, p_absent, 0.0, 0.0};
@@ -1774,6 +1766,7 @@ std::vector<Line> analyze_view(const ViewContext& vc, const std::vector<std::siz
     }
     levels.push_back(middle(std::move(l)));
   }
+  const ValueModel& model = vc.settings.model.values;
   for (std::size_t li = 0; li < lines.size(); ++li) {
     const Line& line = lines[li];
     std::vector<double> others;
@@ -1797,20 +1790,20 @@ std::vector<Line> analyze_view(const ViewContext& vc, const std::vector<std::siz
     if (tracks.empty()) {
       continue;
     }
-    for (const Era& e : row_eras(line, tracks, other_level)) {
+    for (const Era& e : row_eras(line, tracks, other_level, model.power_tolerance)) {
       for (Track& t : tracks) {
         repair(t, e);
       }
-      out.push_back(era_finding(line, e));
+      out.push_back(era_finding(line, e, model));
     }
     for (Track& t : tracks) {
-      for (const Era& e : item_eras(line, t)) {
+      for (const Era& e : item_eras(line, t, model.power_tolerance)) {
         repair(t, e);
-        out.push_back(era_finding(line, e));
+        out.push_back(era_finding(line, e, model));
       }
     }
     for (Track& t : tracks) {
-      prepare(line, t, vc.settings.priors);
+      prepare(line, t, vc.settings.priors, model.outlier);
     }
     std::vector<bool> explained(line.size(), false);
     copied_rows(vc, line, tracks, explained, out);

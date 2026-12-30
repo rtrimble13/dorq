@@ -886,3 +886,38 @@ TEST_CASE("DE-12: DQ903 folds one field's breaks, a period's versions, and chron
   CHECK(contains(chronic, R"("identities":"assets_split,balance_sheet","field":"total_assets")"));
   CHECK(count_matching(r.out, R"("chronic":true)") == 1);
 }
+
+TEST_CASE("DE-35: a profile's identities are judged on its own series only") {
+  const TempDir dir;
+  write_file(dir.path() / "s.csv", identity_rows());
+  const auto run = [&dir](const std::string& settings) {
+    write_file(dir.path() / "st.toml", settings);
+    const std::string file = (dir.path() / "s.csv").string();
+    const std::string config = (dir.path() / "st.toml").string();
+    return run_in(dir.path(), {"--config", config.c_str(), "--select", "DQ903", "--exit-zero",
+                               "--format", "jsonl", file.c_str()});
+  };
+  const std::string identities =
+      ".identities]\n"
+      "balance_sheet = \"total_assets = total_liabilities + total_equity_parent\"\n";
+  const Result global = run("[statements" + identities);
+  REQUIRE(global.status == 0);
+  CHECK_FALSE(report(global.out, "DQ903", "FIELD", "").empty());
+  CHECK_FALSE(report(global.out, "DQ903", "SIGN", "").empty());
+
+  const Result one =
+      run("[profiles.one]\nmatch = { series = [\"FIELD\"] }\n"
+          "[profiles.one.statements" +
+          identities);
+  INFO(one.err);
+  REQUIRE(one.status == 0);
+  CHECK_FALSE(report(one.out, "DQ903", "FIELD", "").empty());
+  CHECK(reports_of(one.out, "DQ903") ==
+        std::vector<std::string>(1, reports_of(global.out, "DQ903").front()));
+
+  // An explained_by that names no identity of the profile's is an error that says where.
+  const Result bad =
+      run("[profiles.one.statements.explained_by]\nbalance = [\"net_income_noncontrolling\"]\n");
+  CHECK(bad.status == 2);
+  CHECK(contains(bad.err, "profiles.one.statements.explained_by names the identity \"balance\""));
+}

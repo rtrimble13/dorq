@@ -29,71 +29,15 @@ constexpr double kNegInf = -std::numeric_limits<double>::infinity();
 
 constexpr std::size_t idx(H h) noexcept { return static_cast<std::size_t>(h); }
 
-// Log ratio between two unrelated securities' prices, for a history segment.
-constexpr double kSegmentSpread = 1.2;
+// The models' constants are [price.model]'s (config/model.hpp).
 // Fewest bars a window needs to say anything about a volume or precision level.
 constexpr std::size_t kMinWindow = 5;
-// P(close outside [low, high]) when the bar is genuine.
-constexpr double kRangeNoise = 1e-3;
-// The weight a scale error puts on ratios that are no power of ten; the
-// plausible_level term carries the case for those (AKR's 149,613,176).
-constexpr double kScaleBroad = 0.001;
-// The log ratio of two windows' typical move sizes, when the units do not change:
-// a robust spread, wide enough for a change of volatility regime.
-constexpr double kNoiseSpread = 0.7;
-double noise_ll(double log_ratio) noexcept {
-  return stats::student_t_log_pdf(log_ratio, 4.0, kNoiseSpread);
+
+// The log ratio of two windows' typical move sizes, when the units do not change: a
+// robust spread, wide enough for a change of volatility regime.
+double noise_ll(double log_ratio, double spread) noexcept {
+  return stats::student_t_log_pdf(log_ratio, 4.0, spread);
 }
-// Volume on the day of a real large move, against the usual: about e times.
-constexpr double kSurge = 1.0;
-// Volume on the day of a bad print: a little below the usual.
-constexpr double kBadPrintVolume = -0.3;
-// Round prices a new listing starts at (an ETF at 25, a SPAC at 10).
-constexpr std::array<double, 5> kListingPrices = {10.0, 20.0, 25.0, 50.0, 100.0};
-// After a real move volatility rises: by about this share of the move's size
-// (the square root of a GARCH model's reaction coefficient, about 0.06).
-constexpr double kAftershock = 0.25;
-// How far a volume level drifts over a few months, on the log scale; after a
-// split, share volume follows the ratio more closely than that.
-constexpr double kVolumeDrift = 0.5;
-constexpr double kSplitVolumeDrift = 0.3;
-// News can draw ten to ten thousand times the usual volume (a squeeze), which then
-// decays over days: on the day, about e^4 times the usual give or take e^2.5, and
-// the median after about e^2.5 times give or take e^2. Up to this share of real
-// moves do, rising with how surprising the move is. The evidence is in the tail
-// (a surge no error explains), so the share is kept small: a real move on
-// ordinary volume loses little by it.
-constexpr double kSurgeShare = 0.15;
-constexpr double kSurgeDay = 4.0;
-constexpr double kSurgeDaySpread = 2.5;
-constexpr double kSurgeAfter = 2.5;
-constexpr double kSurgeAfterSpread = 2.0;
-// The volume level after a move, against before, that counts as a surge (DQ601's
-// market-like members): five times, and not a split's inverse shift.
-constexpr double kSurgeShift = 1.6094379124341003;  // log 5
-// A violent session (a range violent_range times the usual): P(one | hypothesis).
-// A real move sometimes trades through its range, more often the more surprising
-// it is; a value at the wrong scale is the old bar times a constant, so its range
-// is the usual one; a reverse split's first session is as often wild as a real
-// move's, so the range does not tell those two apart. Kept small, so that a real
-// move with an ordinary range loses little by it.
-constexpr double kViolentOrdinary = 0.02;
-constexpr double kViolentSurprise = 0.1;
-constexpr double kViolentScale = 0.01;
-constexpr double kViolentBadPrint = 0.05;
-constexpr double kViolentSplit = 0.1;
-constexpr double kViolentSegment = 0.05;
-// A volume base under this share of [coverage] trade_size is none: a round lot.
-constexpr double kRoundLot = 0.1;
-// A distribution not yet on file (pending_distribution): a drop of 2% to 35%.
-constexpr double kDistributionMin = 0.02;
-constexpr double kDistributionMax = 0.35;
-// A print at the bid or the ask: about 0.7 of the grid step, on the price scale.
-constexpr double kBounce = 0.7;
-// With --market, how far a series' beta on the day may be from the estimate: the
-// residual of a market move m carries an error of about this times m. On a crash
-// day that widens every series' ordinary move (DQ602).
-constexpr double kBetaError = 0.5;
 
 double log_normal_pdf(double x, double mean, double sd) noexcept {
   const double z = (x - mean) / sd;
@@ -127,41 +71,30 @@ double log_flat_top(double x, double a, double b, double sd) noexcept {
 }  // namespace
 
 // The prior weight of a split ratio (price/model.hpp).
-double split_weight(const SplitRatio& ratio) noexcept {
-  struct Known {
-    SplitRatio ratio;
-    double weight = 0.0;
-  };
-  // Rough frequencies of US splits: forward 2:1 dominates, and reverse splits of
-  // 1:10, 1:5 and 1:20 are the usual penny-stock repair.
-  static constexpr std::array<Known, 23> kKnown = {{
-      {{2, 1}, 0.30},   {{3, 1}, 0.05},   {{3, 2}, 0.06},   {{4, 1}, 0.03},   {{5, 1}, 0.015},
-      {{5, 4}, 0.01},   {{8, 1}, 0.005},  {{10, 1}, 0.01},  {{15, 1}, 0.002}, {{20, 1}, 0.005},
-      {{1, 2}, 0.03},   {{1, 3}, 0.02},   {{1, 4}, 0.02},   {{1, 5}, 0.06},   {{1, 8}, 0.01},
-      {{1, 10}, 0.12},  {{1, 15}, 0.015}, {{1, 20}, 0.05},  {{1, 25}, 0.02},  {{1, 30}, 0.01},
-      {{1, 40}, 0.005}, {{1, 50}, 0.02},  {{1, 100}, 0.01},
-  }};
-  for (const Known& known : kKnown) {
-    if (known.ratio == ratio) {
-      return known.weight;
-    }
-  }
-  return 0.005;
+double split_weight(const SplitRatio& ratio, const SplitWeights& weights) noexcept {
+  static const std::array<SplitRatio, SplitWeights::kRatios.size()> kKnown = [] {
+    std::array<SplitRatio, SplitWeights::kRatios.size()> known{};
+    std::transform(
+        SplitWeights::kRatios.begin(), SplitWeights::kRatios.end(), known.begin(),
+        [](std::string_view text) { return parse_split_ratio(text).value_or(SplitRatio{}); });
+    return known;
+  }();
+  const auto* const it = std::find(kKnown.begin(), kKnown.end(), ratio);
+  return it == kKnown.end() ? weights.other
+                            : weights.ratios.at(static_cast<std::size_t>(it - kKnown.begin()));
 }
 
 // How a split's direction depends on the price before it: companies split forward
 // to bring a high price down, and reverse-split to lift a low one (often to keep a
-// listing). Returns the share of forward splits at `price`, between 0.05 and 0.95:
-// log-linear from $5 to $40.
-double split_level_weights(double price) noexcept {
-  const double share = (std::log(price) - std::log(5.0)) / (std::log(40.0) - std::log(5.0));
-  return std::clamp(share, 0.05, 0.95);
+// listing). Returns the share of forward splits at `price`: log-linear between
+// split_reverse_price and split_forward_price, and split_least either way at least.
+double split_level_weights(double price, const PriceModel& model) noexcept {
+  const double low = std::log(model.split_reverse_price);
+  const double share = (std::log(price) - low) / (std::log(model.split_forward_price) - low);
+  return std::clamp(share, model.split_least, 1.0 - model.split_least);
 }
 
 namespace {
-
-// Powers of ten a scale error multiplies by, and their weights (each sign half).
-constexpr std::array<double, 6> kPowerWeights = {0.5, 0.3, 0.1, 0.05, 0.03, 0.02};
 
 struct Term {
   std::string feature;
@@ -242,6 +175,7 @@ class Scorer {
       : series_(series),
         f_(f),
         settings_(settings),
+        model_(settings.model.price),
         n_(f.size()),
         has_ohlc_(series.kind == SeriesKind::kOhlcv),
         bounds_(context.bounds),
@@ -253,10 +187,10 @@ class Scorer {
     t_scale_ = nu > 2.0 ? std::sqrt((nu - 2.0) / nu) : 1.0;
     double total = 0.0;
     for (const SplitRatio& ratio : settings.split_ratios) {
-      total += split_weight(ratio);
+      total += split_weight(ratio, settings.model.split_weights);
     }
     for (const SplitRatio& ratio : settings.split_ratios) {
-      splits_.emplace_back(ratio, split_weight(ratio) / total);
+      splits_.emplace_back(ratio, split_weight(ratio, settings.model.split_weights) / total);
     }
     std::vector<std::uint8_t> decimals;
     decimals.reserve(n_);
@@ -301,13 +235,14 @@ class Scorer {
     for (std::size_t i = a + 1; i <= b; ++i) {
       sessions += f_.elapsed[i];
       if (!f_.market.empty()) {
-        market += std::pow(kBetaError * f_.market[i], 2.0);
+        market += std::pow(model_.beta_error * f_.market[i], 2.0);
       }
     }
     // On the log scale a grid step is a share of the price; on the value scale it
     // is the step itself.
-    const double bounce = f_.log_scale ? kBounce * price_grid(a, b) / std::min(close(a), close(b))
-                                       : kBounce * price_grid(a, b);
+    const double bounce = f_.log_scale
+                              ? model_.bounce * price_grid(a, b) / std::min(close(a), close(b))
+                              : model_.bounce * price_grid(a, b);
     return std::sqrt(sig * sig * static_cast<double>(sessions) + bounce * bounce + market);
   }
 
@@ -581,6 +516,7 @@ class Scorer {
   const Series& series_;
   const PriceFeatures& f_;
   const PriceSettings& settings_;
+  const PriceModel& model_;
   std::size_t n_;
   bool has_ohlc_ = false;
   std::optional<Bounds> bounds_;            // a point series' plausible range
@@ -661,8 +597,8 @@ void Scorer::applicable(const Candidate& c, std::array<bool, kCount>& on) const 
   on.at(idx(H::kExplainedDividend)) = c.dividend.has_value();
   // A NAV-priced fund falling 2% to 35% with no dividend on file to explain it.
   on.at(idx(H::kPendingDistribution)) = has_ohlc_ && nav_priced_ && !c.dividend &&
-                                        c.r <= std::log1p(-kDistributionMin) &&
-                                        c.r >= std::log1p(-kDistributionMax);
+                                        c.r <= std::log1p(-model_.distribution_least) &&
+                                        c.r >= std::log1p(-model_.distribution_most);
 }
 
 // The prior, normalized over the hypotheses that apply; nullopt when every one of
@@ -693,7 +629,7 @@ std::optional<Term> Scorer::prior_term(const Candidate& c, std::array<bool, kCou
 // ordinary return. Sets the nearest ratio.
 double Scorer::split_ll(const Candidate& c, PriceFinding& out) const {
   const double sd = std::hypot(c.base_sd, settings_.ratio_tolerance);
-  const double level = split_level_weights(c.prev_close);
+  const double level = split_level_weights(c.prev_close, model_);
   double total = kNegInf;
   double best = kNegInf;
   for (const auto& [ratio, weight] : splits_) {
@@ -716,7 +652,7 @@ double Scorer::split_ll(const Candidate& c, PriceFinding& out) const {
 double Scorer::scale_ll(const Candidate& c, PriceFinding& out) const {
   const double slack = settings_.ratio_tolerance * (f_.log_scale ? 1.0 : f_.level);
   const double sd = std::hypot(c.base_sd, slack);
-  double total = std::log(kScaleBroad) + log_cauchy(c.r, f_.error_scale);
+  double total = std::log(model_.scale_broad) + log_cauchy(c.r, f_.error_scale);
   double best = kNegInf;
   // On the value scale a change of units changes the size of the moves too: the
   // log ratio of the moves' size before the bar to after it. A rate that falls by
@@ -731,10 +667,10 @@ double Scorer::scale_ll(const Candidate& c, PriceFinding& out) const {
       noise = std::log(before / after);
     }
   }
-  for (std::size_t k = 0; k < kPowerWeights.size(); ++k) {
+  for (std::size_t k = 0; k < model_.scale_powers.size(); ++k) {
     for (const int sign : {-1, 1}) {
       const double power = sign * static_cast<double>(k + 1);
-      const double weight = std::log((1.0 - kScaleBroad) * kPowerWeights.at(k) / 2.0);
+      const double weight = std::log((1.0 - model_.scale_broad) * model_.scale_powers.at(k) / 2.0);
       double ll = weight + ordinary(c.r - power * std::numbers::ln10, sd);
       if (!f_.log_scale && std::fabs(power) < 2.0) {
         continue;  // a point series' units shift by 100, 1000, 10^4 or 10^6, not 10
@@ -746,8 +682,10 @@ double Scorer::scale_ll(const Candidate& c, PriceFinding& out) const {
         if (noise) {
           // Values stored `factor` times too large move `factor` times as much.
           const double shift = power * std::numbers::ln10;
-          starts += noise_ll(*noise + shift) - noise_ll(*noise);
-          ends += noise_ll(*noise - shift) - noise_ll(*noise);
+          starts +=
+              noise_ll(*noise + shift, model_.noise_spread) - noise_ll(*noise, model_.noise_spread);
+          ends +=
+              noise_ll(*noise - shift, model_.noise_spread) - noise_ll(*noise, model_.noise_spread);
         }
         ll = weight + std::log(0.5) + stats::log_add(starts, ends);
       }
@@ -771,7 +709,7 @@ Term Scorer::return_term(const Candidate& c, PriceFinding& out) const {
   at(term, H::kBadClose) = log_cauchy(c.r, f_.error_scale);
   at(term, H::kUnreportedSplit) = split_ll(c, out);
   at(term, H::kScaleError) = scale_ll(c, out);
-  const double spread = kSegmentSpread * (f_.log_scale ? 1.0 : f_.level);
+  const double spread = model_.segment_spread * (f_.log_scale ? 1.0 : f_.level);
   at(term, H::kHistorySegment) = log_normal_pdf(c.r, 0.0, std::hypot(spread, c.base_sd));
   // The split on file: its ratio exactly, and an ordinary move.
   at(term, H::kExplainedSplit) = c.on_file
@@ -785,7 +723,8 @@ Term Scorer::return_term(const Candidate& c, PriceFinding& out) const {
   // A distribution of unknown size, anywhere from 2% to 35% of the price, and an
   // ordinary move.
   at(term, H::kPendingDistribution) =
-      log_flat_top(c.r, std::log1p(-kDistributionMax), std::log1p(-kDistributionMin), c.base_sd);
+      log_flat_top(c.r, std::log1p(-model_.distribution_most),
+                   std::log1p(-model_.distribution_least), c.base_sd);
   if (out.split) {
     term.note = "nearest split " + out.split->to_string();
   }
@@ -794,7 +733,7 @@ Term Scorer::return_term(const Candidate& c, PriceFinding& out) const {
 
 // The bars after: a bad print's block of k bars ends with a return that undoes
 // it, so the move from before the block to after it is ordinary. A real move
-// stirs volatility up (half the time, by kAftershock of its size); a split, a
+// stirs volatility up (half the time, by [price.model] aftershock of its size); a split, a
 // scale error or a bad print leaves the bars after it calm.
 NextBars Scorer::next_bars(const Candidate& c) const {
   const std::size_t t = c.t;
@@ -809,8 +748,9 @@ NextBars Scorer::next_bars(const Candidate& c) const {
     const double sd = move_sd(c.sig, t + j - 1, t + j);
     plain.push_back(ordinary(f_.ret[t + j], sd));
     all_plain += plain.back();
-    all_stirred += ordinary(f_.ret[t + j], std::hypot(sd, kAftershock * std::fabs(c.r)));
-    all_stirred_net += ordinary(f_.ret[t + j], std::hypot(sd, kAftershock * std::fabs(c.net_r)));
+    all_stirred += ordinary(f_.ret[t + j], std::hypot(sd, model_.aftershock * std::fabs(c.r)));
+    all_stirred_net +=
+        ordinary(f_.ret[t + j], std::hypot(sd, model_.aftershock * std::fabs(c.net_r)));
     largest = std::fabs(f_.ret[t + j]) > std::fabs(largest) ? f_.ret[t + j] : largest;
   }
   double norm = 0.0;
@@ -869,9 +809,9 @@ void Scorer::ohlc_terms(const Candidate& c, std::vector<Term>& terms) const {
   // outside too, the high or low is the bad field (DQ101 reports it).
   const bool outside = lo <= o && o <= hi && close_outside_range(c.t);
   const auto p_out = [outside](double p) { return outside ? std::log(p) : std::log1p(-p); };
-  Term range = uniform_term("close_in_range", !outside, p_out(kRangeNoise));
-  at(range, H::kBadPrint) = p_out(0.05);
-  at(range, H::kBadClose) = p_out(0.9);
+  Term range = uniform_term("close_in_range", !outside, p_out(model_.range_genuine));
+  at(range, H::kBadPrint) = p_out(model_.range_bad_print);
+  at(range, H::kBadClose) = p_out(model_.range_bad_close);
   terms.push_back(std::move(range));
 
   const double mid = std::max(std::min(o, hi), std::min(std::max(o, hi), lo));
@@ -905,7 +845,7 @@ void Scorer::volume_terms(const Candidate& c, PriceFinding& out, std::vector<Ter
   // [coverage] trade_size. A ratio to it (×51,300 "after") is meaningless, so the
   // volume says nothing here. A thin series that prints a few hundred shares a
   // day still has a level to measure against.
-  if (pre.zero_share > 0.5 || pre.median < kRoundLot * trade_size_) {
+  if (pre.zero_share > 0.5 || pre.median < model_.round_lot * trade_size_) {
     out.base_volume_zero = true;
     return;
   }
@@ -916,7 +856,8 @@ void Scorer::volume_terms(const Candidate& c, PriceFinding& out, std::vector<Ter
   const double lpost = have_post ? std::log1p(post.median) : lpre;
   // The share of real moves this surprising that draw a surge of trading. Not
   // after a long gap, where a new history's volume is its own level.
-  const double surge = c.elapsed < settings_.segment_gap ? kSurgeShare * surprise(c, c.r) : 0.0;
+  const double surge =
+      c.elapsed < settings_.segment_gap ? model_.surge_share * surprise(c, c.r) : 0.0;
   // A surge is one event: the day draws it and the days after carry it. So the
   // shift after is judged given the day, with the surge as likely as the day's
   // volume makes it (log weights of no surge, and of one).
@@ -946,10 +887,12 @@ void Scorer::volume_terms(const Candidate& c, PriceFinding& out, std::vector<Ter
     // Volume rises with how surprising a real move is: not at all for an ordinary
     // one (a tick on a coarse grid), by about e from six standard deviations. News
     // can draw far more, ten to ten thousand times the usual.
-    const double market = ll(0.002, lpre + kSurge * surprise(c, c.r), spread);
+    const double market =
+        ll(model_.no_trade_genuine, lpre + model_.surge * surprise(c, c.r), spread);
     if (surge > 0.0) {
       const double quiet = log_quiet + market;
-      const double drawn = log_drawn + ll(0.002, lpre + kSurgeDay, kSurgeDaySpread);
+      const double drawn =
+          log_drawn + ll(model_.no_trade_genuine, lpre + model_.surge_day, model_.surge_day_spread);
       const double day = stats::log_add(quiet, drawn);
       at(term, H::kMarketMove) = day;
       log_quiet = quiet - day;
@@ -957,24 +900,27 @@ void Scorer::volume_terms(const Candidate& c, PriceFinding& out, std::vector<Ter
     } else {
       at(term, H::kMarketMove) = market;
     }
-    at(term, H::kTickMove) = ll(0.002, lpre, spread);
-    at(term, H::kBadPrint) = ll(0.05, lpre + kBadPrintVolume * surprise(c, c.r), spread);
-    at(term, H::kBadClose) = ll(0.05, lpre + kBadPrintVolume * surprise(c, c.r), spread);
+    at(term, H::kTickMove) = ll(model_.no_trade_genuine, lpre, spread);
+    at(term, H::kBadPrint) =
+        ll(model_.no_trade_error, lpre + model_.bad_print_volume * surprise(c, c.r), spread);
+    at(term, H::kBadClose) =
+        ll(model_.no_trade_error, lpre + model_.bad_print_volume * surprise(c, c.r), spread);
     // A split's day trades at the new level: the one after, or, with too few bars
     // after to measure it, the level before shifted inversely by the ratio.
     const double split_level =
         have_post || !out.split ? lpost : lpre - std::log(out.split->price_factor());
-    at(term, H::kUnreportedSplit) = ll(0.002, split_level, spread);
+    at(term, H::kUnreportedSplit) = ll(model_.no_trade_genuine, split_level, spread);
     // A value at the wrong scale leaves the volume as it was.
-    at(term, H::kScaleError) = ll(0.002, lpre, spread);
-    at(term, H::kHistorySegment) = ll(0.002, lpost, 2.0 * spread);
+    at(term, H::kScaleError) = ll(model_.no_trade_genuine, lpre, spread);
+    at(term, H::kHistorySegment) = ll(model_.no_trade_genuine, lpost, 2.0 * spread);
     at(term, H::kExplainedSplit) =
-        have_post || !c.on_file
-            ? ll(0.002, lpost, spread)
-            : ll_between(0.002, lpre, lpre - std::log(c.on_file->price_factor()), spread);
+        have_post || !c.on_file ? ll(model_.no_trade_genuine, lpost, spread)
+                                : ll_between(model_.no_trade_genuine, lpre,
+                                             lpre - std::log(c.on_file->price_factor()), spread);
     // A distribution moves no volume: only what is left of the move can.
-    at(term, H::kExplainedDividend) = ll(0.002, lpre + kSurge * surprise(c, c.net_r), spread);
-    at(term, H::kPendingDistribution) = ll(0.002, lpre, spread);
+    at(term, H::kExplainedDividend) =
+        ll(model_.no_trade_genuine, lpre + model_.surge * surprise(c, c.net_r), spread);
+    at(term, H::kPendingDistribution) = ll(model_.no_trade_genuine, lpre, spread);
     term.note = "against the median before";
     // The split and segment columns lean on the level after, when there is one.
     term.after = have_post;
@@ -993,21 +939,24 @@ void Scorer::volume_terms(const Candidate& c, PriceFinding& out, std::vector<Ter
   };
   const double noise = std::hypot(median_noise(pre), median_noise(post));
   shift.noise = noise;
-  // The volume level drifts by about kVolumeDrift over a few months whatever
+  // The volume level drifts by about volume_drift over a few months whatever
   // happens; the hypotheses differ in where they centre it. A real move keeps
   // some dollar volume (shares rise as the price falls), or draws a surge of
   // trading that stays up for days; a split moves share volume by its ratio
   // exactly; an error leaves it alone.
   Term term = uniform_term("volume_shift", std::exp(dv),
-                           log_normal_pdf(dv, 0.0, std::hypot(kVolumeDrift, noise)));
-  const double market = log_normal_pdf(dv, -0.5 * c.r, std::hypot(kVolumeDrift, noise));
+                           log_normal_pdf(dv, 0.0, std::hypot(model_.volume_drift, noise)));
+  const double market = log_normal_pdf(dv, -0.5 * c.r, std::hypot(model_.volume_drift, noise));
   at(term, H::kMarketMove) =
-      surge > 0.0 ? stats::log_add(log_quiet + market,
-                                   log_drawn + log_normal_pdf(dv, kSurgeAfter,
-                                                              std::hypot(kSurgeAfterSpread, noise)))
-                  : market;
-  at(term, H::kUnreportedSplit) = log_normal_pdf(dv, -c.r, std::hypot(kSplitVolumeDrift, noise));
-  at(term, H::kHistorySegment) = log_normal_pdf(dv, 0.0, std::hypot(2.0, noise));
+      surge > 0.0
+          ? stats::log_add(log_quiet + market,
+                           log_drawn + log_normal_pdf(dv, model_.surge_after,
+                                                      std::hypot(model_.surge_after_spread, noise)))
+          : market;
+  at(term, H::kUnreportedSplit) =
+      log_normal_pdf(dv, -c.r, std::hypot(model_.split_volume_drift, noise));
+  at(term, H::kHistorySegment) =
+      log_normal_pdf(dv, 0.0, std::hypot(model_.segment_volume_drift, noise));
   if (c.on_file) {
     // A split on file needs no volume to confirm it. A feed's unadjusted volume
     // is sometimes adjusted for the split already, and a reverse split draws a
@@ -1015,10 +964,10 @@ void Scorer::volume_terms(const Candidate& c, PriceFinding& out, std::vector<Ter
     // ratio, with the usual drift either side. Without a split on file, the
     // volume is what tells a split from a scale error.
     at(term, H::kExplainedSplit) = log_flat_top(dv, 0.0, -std::log(c.on_file->price_factor()),
-                                                std::hypot(kVolumeDrift, noise));
+                                                std::hypot(model_.volume_drift, noise));
   }
   at(term, H::kExplainedDividend) =
-      log_normal_pdf(dv, -0.5 * c.net_r, std::hypot(kVolumeDrift, noise));
+      log_normal_pdf(dv, -0.5 * c.net_r, std::hypot(model_.volume_drift, noise));
   term.note = "median after / before";
   term.after = true;
   terms.push_back(std::move(term));
@@ -1032,15 +981,17 @@ std::optional<Term> Scorer::range_term(const Candidate& c) const {
   }
   const bool violent = *c.range_vs_typical >= settings_.violent_range;
   const auto ll = [violent](double p) { return violent ? std::log(p) : std::log1p(-p); };
-  Term term = uniform_term("bar_range", *c.range_vs_typical, ll(kViolentOrdinary));
-  at(term, H::kMarketMove) = ll(kViolentOrdinary + kViolentSurprise * surprise(c, c.r));
-  at(term, H::kBadPrint) = ll(kViolentBadPrint);
-  at(term, H::kBadClose) = ll(kViolentScale);
-  at(term, H::kUnreportedSplit) = ll(kViolentSplit);
-  at(term, H::kScaleError) = ll(kViolentScale);
-  at(term, H::kHistorySegment) = ll(kViolentSegment);
-  at(term, H::kExplainedSplit) = ll(kViolentSplit);
-  at(term, H::kExplainedDividend) = ll(kViolentOrdinary + kViolentSurprise * surprise(c, c.net_r));
+  Term term = uniform_term("bar_range", *c.range_vs_typical, ll(model_.violent_ordinary));
+  at(term, H::kMarketMove) =
+      ll(model_.violent_ordinary + model_.violent_surprise * surprise(c, c.r));
+  at(term, H::kBadPrint) = ll(model_.violent_bad_print);
+  at(term, H::kBadClose) = ll(model_.violent_scale);
+  at(term, H::kUnreportedSplit) = ll(model_.violent_split);
+  at(term, H::kScaleError) = ll(model_.violent_scale);
+  at(term, H::kHistorySegment) = ll(model_.violent_segment);
+  at(term, H::kExplainedSplit) = ll(model_.violent_split);
+  at(term, H::kExplainedDividend) =
+      ll(model_.violent_ordinary + model_.violent_surprise * surprise(c, c.net_r));
   term.note = "log range against the median before";
   return term;
 }
@@ -1056,7 +1007,7 @@ bool Scorer::split_volume_ok(const PriceFinding& out, const VolumeShift& shift) 
   if (shift.after) {
     // The level after, within twice the drift any volume level shows over a few
     // months: a 3:2 split's ×1.5 can drift to ×0.8, a 5:1's ×5 cannot stay at ×1.
-    return std::fabs(*shift.after - expected) <= 2.0 * std::hypot(kVolumeDrift, shift.noise);
+    return std::fabs(*shift.after - expected) <= 2.0 * std::hypot(model_.volume_drift, shift.noise);
   }
   if (shift.on_day) {
     // Only the day itself so far: its volume must sit nearer the split's level
@@ -1096,7 +1047,7 @@ std::optional<Term> Scorer::precision_term(const Candidate& c) const {
   if (before_count < kMinWindow || after_count < kMinWindow || std::fabs(after - before) < 3.0) {
     return std::nullopt;
   }
-  Term term = uniform_term("precision_shift", after - before, std::log(0.1));
+  Term term = uniform_term("precision_shift", after - before, std::log(model_.precision_change));
   term.note = "decimal places after - before";
   term.after = true;
   at(term, H::kScaleError) = 0.0;
@@ -1143,12 +1094,14 @@ void Scorer::seam_terms(const Candidate& c, PriceFinding& out, std::vector<Term>
 // A history segment: a listing price, and a new volatility regime.
 void Scorer::segment_terms(const Candidate& c, std::vector<Term>& terms) const {
   if (has_ohlc_) {  // listing prices are a fact about securities
-    const bool round = std::any_of(kListingPrices.begin(), kListingPrices.end(), [&](double p) {
-      return std::fabs(c.this_close / p - 1.0) <= 0.0025;
-    });
-    Term listing =
-        uniform_term("listing_price", c.this_close, round ? std::log(0.01) : std::log(0.99));
-    at(listing, H::kHistorySegment) = round ? std::log(0.3) : std::log(0.7);
+    const bool round =
+        std::any_of(model_.listing_prices.begin(), model_.listing_prices.end(),
+                    [&](double p) { return std::fabs(c.this_close / p - 1.0) <= 0.0025; });
+    Term listing = uniform_term("listing_price", c.this_close,
+                                round ? std::log(model_.listing_round_chance)
+                                      : std::log(1.0 - model_.listing_round_chance));
+    at(listing, H::kHistorySegment) =
+        round ? std::log(model_.listing_round) : std::log(1.0 - model_.listing_round);
     terms.push_back(std::move(listing));
   }
 
@@ -1161,8 +1114,6 @@ void Scorer::segment_terms(const Candidate& c, std::vector<Term>& terms) const {
   // the seam, with a gap or without, and a gap there takes nothing from it.
   if (!c.seam) {
     constexpr int kDensitySessions = 250;
-    constexpr double kReferenceDensity = 0.95;
-    constexpr double kFloor = 0.01;
     int sessions = 0;
     int bars = 0;
     for (std::size_t j = c.t - 1; j > 0 && sessions < kDensitySessions; --j) {
@@ -1172,7 +1123,8 @@ void Scorer::segment_terms(const Candidate& c, std::vector<Term>& terms) const {
     if (sessions >= kDensitySessions / 2) {
       const double density = std::min(1.0, static_cast<double>(bars) / sessions);
       const double odds =
-          std::max(0.0, std::log((1.0 - density + kFloor) / (1.0 - kReferenceDensity + kFloor)));
+          std::max(0.0, std::log((1.0 - density + model_.density_floor) /
+                                 (1.0 - model_.density_reference + model_.density_floor)));
       if (odds > 0.0) {  // a series that trades is judged as before
         Term trading = uniform_term("trading_density", density, odds);
         at(trading, H::kHistorySegment) = 0.0;
@@ -1183,8 +1135,9 @@ void Scorer::segment_terms(const Candidate& c, std::vector<Term>& terms) const {
   }
 
   const double shift = 0.5 * std::log(f_.backward[c.t].variance() / f_.forward[c.t].variance());
-  Term vol = uniform_term("volatility_shift", std::exp(shift), log_normal_pdf(shift, 0.0, 0.35));
-  at(vol, H::kHistorySegment) = log_normal_pdf(shift, 0.0, 1.0);
+  Term vol = uniform_term("volatility_shift", std::exp(shift),
+                          log_normal_pdf(shift, 0.0, model_.volatility_shift));
+  at(vol, H::kHistorySegment) = log_normal_pdf(shift, 0.0, model_.segment_volatility_shift);
   vol.note = "after / before";
   vol.after = true;
   terms.push_back(std::move(vol));
@@ -1282,6 +1235,7 @@ PriceFinding Scorer::score(std::size_t t) const {
   out.factor = c.this_close / c.prev_close;
   out.tail = tail(c.r, move_sd(sigma(t, 0), t - 1, t));
   out.provisional = n_ - 1 - t < static_cast<std::size_t>(settings_.provisional_bars);
+  out.own_bar_support = model_.own_bar_support;
   applicable(c, out.considered);
 
   out.move_sd = c.base_sd;
@@ -1335,11 +1289,11 @@ PriceFinding Scorer::score(std::size_t t) const {
   }
   // A surge: the volume level after five times the one before, or more, and not
   // the inverse shift a split would make.
-  if (shift.after && *shift.after >= kSurgeShift) {
+  if (shift.after && *shift.after >= model_.surge_shift) {
     const bool split_like = out.split && out.split_volume_ok &&
                             -std::log(out.split->price_factor()) * *shift.after > 0.0 &&
                             std::fabs(*shift.after + std::log(out.split->price_factor())) <=
-                                2.0 * std::hypot(kSplitVolumeDrift, shift.noise);
+                                2.0 * std::hypot(model_.split_volume_drift, shift.noise);
     out.volume_surge = !split_like;
   }
   for (std::size_t h = 0; h < kCount; ++h) {
@@ -1479,8 +1433,7 @@ std::vector<StaleRun> Scorer::stale_runs() const {
   if (!has_ohlc_ || !series_.has_volume) {
     return runs;
   }
-  constexpr std::size_t kNearby = 40;    // bars either side that show how sticky prices are
-  constexpr double kCoarseSteps = 20.0;  // a price this many grid steps wide, or fewer, is coarse
+  constexpr std::size_t kNearby = 40;  // bars either side that show how sticky prices are
   const auto traded = [this](std::size_t i) {
     const double v = volume(i);
     return std::isfinite(v) && v > 0.0;
@@ -1535,7 +1488,6 @@ std::vector<StaleRun> Scorer::stale_runs() const {
     // usual volume carries about a tenth of a day's variance, and a repeated close
     // is that much likelier. Never more than a whole day's, so no repeat becomes
     // less likely than the move's own sd makes it.
-    constexpr double kLeastActivity = 0.01;
     const double usual_volume = volumes.empty() ? 0.0 : stats::median(std::move(volumes));
     // The grid, with the lattice the prices nearby sit on. A price only a few steps
     // of it wide (a sub-dime stock in cents, an eighth-dollar stock in sixteenths)
@@ -1549,7 +1501,7 @@ std::vector<StaleRun> Scorer::stale_runs() const {
         std::max(observed_step(series_, f_.row[before], f_.row[run.last] + 1),
                  observed_step(series_, f_.row[run.first - 1], f_.row[after - 1] + 1));
     const double grid = std::max(price_grid(run.first - 1, run.first), lattice);
-    if (close(run.first) <= kCoarseSteps * grid) {
+    if (close(run.first) <= model_.coarse_steps * grid) {
       i = run.last + 1;
       continue;
     }
@@ -1565,13 +1517,12 @@ std::vector<StaleRun> Scorer::stale_runs() const {
     // Volatility from either side of the run, the run's own zeros left out.
     const double sig =
         std::sqrt(stats::combine(f_.forward[run.first], f_.backward[run.last]).variance());
-    constexpr double kWeight = 10.0;  // the model's q counts as this many bars
     for (std::size_t j = run.first; j <= run.last; ++j) {
       // The true price's move, without the bid-ask bounce: a close stays put while
       // the price moves less than half a step, whichever side the last trade hit.
       const double v = volume(j);
       const double activity = usual_volume > 0.0 && std::isfinite(v) && v > 0.0
-                                  ? std::clamp(v / usual_volume, kLeastActivity, 1.0)
+                                  ? std::clamp(v / usual_volume, model_.least_activity, 1.0)
                                   : 1.0;
       const double sd = sig * std::sqrt(static_cast<double>(f_.elapsed[j]) * activity);
       const double half_step = 0.5 * std::max(price_grid(j - 1, j), lattice);
@@ -1579,9 +1530,10 @@ std::vector<StaleRun> Scorer::stale_runs() const {
       const double model = std::clamp(1.0 - tail(h, sd), 1e-300, 1.0);
       // The model's chance of a repeat, or the series' own nearby if higher.
       const bool first = j == run.first;
-      const double seen = first
-                              ? (repeat_after_move + kWeight * model) / (after_move + kWeight)
-                              : (repeat_after_repeat + kWeight * model) / (after_repeat + kWeight);
+      const double seen = first ? (repeat_after_move + model_.stale_weight * model) /
+                                      (after_move + model_.stale_weight)
+                                : (repeat_after_repeat + model_.stale_weight * model) /
+                                      (after_repeat + model_.stale_weight);
       run.log_q += std::log(std::max(model, seen));
       run.full_bars += whole(j) ? 1 : 0;
     }
@@ -1632,13 +1584,12 @@ double Scorer::split_gain(const SplitAction& split, std::size_t ex, double ret) 
   if (!(paid > 0.0) || !(paid < factor)) {
     return alone;
   }
-  constexpr double kRatioAlone = 0.25;
-  constexpr double kEachBasis = 0.375;
-  double mix = stats::log_add(std::log(kRatioAlone) + alone,
-                              std::log(kEachBasis) + jump_gain(ex, std::log(factor - paid), ret));
+  double mix =
+      stats::log_add(std::log(model_.ratio_alone) + alone,
+                     std::log(model_.each_basis) + jump_gain(ex, std::log(factor - paid), ret));
   if (paid < 1.0) {
     mix = stats::log_add(
-        mix, std::log(kEachBasis) + jump_gain(ex, std::log(factor * (1.0 - paid)), ret));
+        mix, std::log(model_.each_basis) + jump_gain(ex, std::log(factor * (1.0 - paid)), ret));
   }
   return mix;
 }
@@ -1679,13 +1630,12 @@ Scorer::Elsewhere Scorer::jump_elsewhere(std::size_t ex, double rho, int window,
 // Sets the ratio the move fits best.
 double Scorer::mismatch_gain(std::size_t ex, const SplitAction& split,
                              std::string& observed) const {
-  constexpr double kInverted = 0.3;
   const double rho = std::log(split.price_factor());
   const double near_rho = 3.0 * settings_.ratio_tolerance + 0.05;
   const auto other = [&](double r) {
     return std::fabs(r - rho) > near_rho && std::fabs(r + rho) > near_rho;
   };
-  double mismatch = std::log(kInverted) + jump_gain(ex, -rho);
+  double mismatch = std::log(model_.inverted) + jump_gain(ex, -rho);
   double best = mismatch;
   observed = format_number(split.denominator) + ":" + format_number(split.numerator);
   double total = 0.0;
@@ -1697,7 +1647,7 @@ double Scorer::mismatch_gain(std::size_t ex, const SplitAction& split,
     if (total <= 0.0 || !other(r)) {
       continue;
     }
-    const double gain = std::log((1.0 - kInverted) * weight / total) + jump_gain(ex, r);
+    const double gain = std::log((1.0 - model_.inverted) * weight / total) + jump_gain(ex, r);
     mismatch = stats::log_add(mismatch, gain);
     if (gain > best) {
       best = gain;
@@ -1867,10 +1817,8 @@ bool Scorer::era_before(const SplitFinding& finding) const {
   // Only a split whose volume levels clearly differ can tell the two apart: a
   // 2:1's ×2 is within a few sessions' noise (and a feed's volume is sometimes
   // adjusted already); ZBAO's 1:50 moved it ×1/6.6.
-  constexpr double kLevelGap = 1.0;
-  constexpr double kMargin = 0.5;  // the era must be clearly nearer the level before
-  return std::fabs(*after - *before) >= kLevelGap &&
-         std::fabs(*era - *before) + kMargin < std::fabs(*era - *after);
+  return std::fabs(*after - *before) >= model_.era_level_gap &&
+         std::fabs(*era - *before) + model_.era_margin < std::fabs(*era - *after);
 }
 
 PriceAnalysis analyze_prices(const Series& series, const Calendar& calendar,

@@ -137,15 +137,6 @@ void set_priors(std::size_t model, const Vec& q, StatementPriors& p) {
   p.identity_unexplained = weight(q[3]);
 }
 
-std::uint64_t fnv(std::string_view text) {
-  std::uint64_t hash = 0xcbf29ce484222325ULL;
-  for (const char ch : text) {
-    hash ^= static_cast<unsigned char>(ch);
-    hash *= 0x100000001b3ULL;
-  }
-  return hash;
-}
-
 // One candidate a check reported, with every candidate shown.
 struct Candidate {
   std::string series;
@@ -205,39 +196,6 @@ class Collect final : public ResultSink {
  private:
   std::vector<Candidate>& out_;
 };
-
-bool is_statements_label(const Label& l) {
-  if (l.about_statements()) {
-    return true;
-  }
-  if (l.codes.starts_with("DQ9")) {
-    return true;
-  }
-  std::string_view rest = l.expect;
-  while (!rest.empty()) {
-    const std::size_t bar = rest.find('|');
-    if (rest.substr(0, bar).starts_with("DQ9")) {
-      return true;
-    }
-    rest = bar == std::string_view::npos ? std::string_view{} : rest.substr(bar + 1);
-  }
-  return false;
-}
-
-bool expects(const Label& l, std::string_view code) {
-  if (l.expect.empty()) {
-    return true;
-  }
-  std::string_view rest = l.expect;
-  while (!rest.empty()) {
-    const std::size_t bar = rest.find('|');
-    if (rest.substr(0, bar) == code) {
-      return true;
-    }
-    rest = bar == std::string_view::npos ? std::string_view{} : rest.substr(bar + 1);
-  }
-  return false;
-}
 
 // Whether label `l` covers candidate `c`, as dorq-eval matches a statements label.
 bool covers(const Label& l, const Candidate& c, int slack) {
@@ -299,7 +257,7 @@ Judgement judge(const Candidate& c, const std::vector<const Label*>& labels,
     }
     fault = true;
     fault_weight = std::max(fault_weight, l->weight);
-    own = own || expects(*l, c.code);
+    own = own || label_names(*l, c.code);
     if (model == nullptr) {
       continue;
     }
@@ -307,7 +265,8 @@ Judgement judge(const Candidate& c, const std::vector<const Label*>& labels,
       any_error = true;
     }
     for (std::size_t h = 0; h < 4; ++h) {
-      if (model->error.at(h) && !model->expect.at(h).empty() && expects(*l, model->expect.at(h))) {
+      if (model->error.at(h) && !model->expect.at(h).empty() &&
+          label_names(*l, model->expect.at(h))) {
         named.at(h) = true;
       }
     }
@@ -574,6 +533,12 @@ std::vector<Candidate> collect_candidates(const std::vector<Series>& series, con
   run.min_severity = Severity::kInfo;
   run.statements.report_all = true;
   run.statements.calibration = {};
+  // The fit is of the global priors, as the price model's is: a profile's own stand
+  // aside, and still replace the fitted ones in a check.
+  for (Profile& profile : run.profiles) {
+    std::erase_if(profile.statements.keys,
+                  [](const std::string& key) { return key.starts_with("priors."); });
+  }
   std::vector<Candidate> candidates;
   Collect sink(candidates);
   Engine engine(run,
@@ -698,8 +663,7 @@ Observations observe(const std::vector<Candidate>& candidates, const LabelIndex&
   Observations out;
   std::vector<const Label*> matched;
   for (const Candidate& c : candidates) {
-    const bool test = options.holdout > 0.0 &&
-                      static_cast<double>(fnv(c.series) % 1000) < options.holdout * 1000.0;
+    const bool test = is_held_out(c.series, options.holdout);
     const std::vector<const Label*> own = index.of(c);
     const int model = model_of(c);
     const ModelSpec* spec =
@@ -763,7 +727,8 @@ Observations observe(const std::vector<Candidate>& candidates, const LabelIndex&
 
 // One model's log priors, fitted to its observations from the configured ones,
 // with its figures in `fit`. The spread: by the held-out log-likelihood when there
-// are enough held-out observations, the default otherwise.
+// are enough held-out observations (0: the configured ones do best), the default
+// otherwise.
 Vec fit_model(std::size_t m, const std::vector<ModelObservation>& o, const StatementPriors& priors,
               StatementModelFit& fit) {
   const ModelSpec& spec = kModels.at(m);
@@ -780,10 +745,12 @@ Vec fit_model(std::size_t m, const std::vector<ModelObservation>& o, const State
       std::count_if(o.begin(), o.end(), [](const ModelObservation& x) { return x.test; }));
   Vec w = w0;
   fit.spread = kDefaultSpread;
-  if (!o.empty()) {
+  if (!o.empty() && fit.test_observations < kMinHeldOut) {
     w = fit_weights(o, w0, kDefaultSpread);
-  }
-  if (!o.empty() && fit.test_observations >= kMinHeldOut) {
+  } else if (!o.empty()) {
+    // The configured priors stand unless some spread does better on the held-out
+    // observations (DE-35): priors fitted to a few errors can be worse than those.
+    fit.spread = 0.0;
     double best = objective(o, w, w0, true, nullptr).log_lik;
     for (const double spread : kSpreads) {
       const Vec trial = fit_weights(o, w0, spread);
@@ -941,6 +908,7 @@ StatementCalibrationReport calibrate_statements(const std::vector<Series>& serie
       continue;
     }
     const StatementViews views = build_statement_views(s, options.as_of);
+    const StatementSettings settings = statements_for(config, s, context.meta_for(s));
     const SeriesContext series_context{
         .series = s,
         .integrity = config.integrity,
@@ -949,7 +917,7 @@ StatementCalibrationReport calibrate_statements(const std::vector<Series>& serie
         .thresholds = config.severity,
         .price = config.price,
         .statements = &views,
-        .statement_settings = &config.statements,
+        .statement_settings = &settings,
         .items = context.have_items ? &context.items : nullptr,
         .as_of = options.as_of,
     };
@@ -977,7 +945,7 @@ StatementCalibrationReport calibrate_statements(const std::vector<Series>& serie
   std::array<Vec, 3> w_after{};
   for (std::size_t m = 0; m < kModels.size(); ++m) {
     w_after.at(m) = fit_model(m, obs.models.at(m), config.statements.priors, report.models.at(m));
-    if (!obs.models.at(m).empty()) {
+    if (!obs.models.at(m).empty() && report.models.at(m).spread > 0.0) {
       set_priors(m, normalized(w_after.at(m)), report.priors);
     }
   }

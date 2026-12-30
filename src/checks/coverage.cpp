@@ -133,8 +133,7 @@ const CheckInfo& DateShift::info() const noexcept {
 
 void DateShift::run(const SeriesContext& context, std::vector<Violation>& out) const {
   constexpr std::size_t kMinBars = 60;
-  constexpr double kNoise = 0.01;       // bars that fit no weekday pattern
-  constexpr double kPriorShift = 0.01;  // per direction
+  const CoverageModel& model = context.coverage.model.coverage;
   if (context.frequency != Frequency::kDaily) {
     return;
   }
@@ -165,14 +164,15 @@ void DateShift::run(const SeriesContext& context, std::vector<Violation>& out) c
     double sum = 0.0;
     for (std::size_t w = 0; w < 7; ++w) {
       const std::size_t source = (w + 7 - static_cast<std::size_t>((shift + 7) % 7)) % 7;
-      const double q = (1.0 - kNoise) * sessions.at(source) / total_sessions + kNoise / 7.0;
+      const double q = (1.0 - model.weekday_noise) * sessions.at(source) / total_sessions +
+                       model.weekday_noise / 7.0;
       sum += bars.at(w) * std::log(q);
     }
     return sum;
   };
-  const double aligned = std::log(1.0 - 2.0 * kPriorShift) + log_likelihood(0);
-  const double late = std::log(kPriorShift) + log_likelihood(1);
-  const double early = std::log(kPriorShift) + log_likelihood(-1);
+  const double aligned = std::log(1.0 - 2.0 * model.weekday_shift) + log_likelihood(0);
+  const double late = std::log(model.weekday_shift) + log_likelihood(1);
+  const double early = std::log(model.weekday_shift) + log_likelihood(-1);
   const double total = stats::log_add(stats::log_add(aligned, late), early);
   const double p_late = std::exp(late - total);
   const double p_early = std::exp(early - total);

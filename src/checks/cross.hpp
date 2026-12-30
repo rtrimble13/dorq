@@ -52,9 +52,9 @@ class LoadCohort final : public Check {
   void run(const SeriesContext& /*context*/, std::vector<Violation>& /*out*/) const override {}
 };
 
-// The DQ602 reports for a market reference: each day its move is at least
-// `threshold` standard deviations of its own recent moves.
+// The DQ602 reports for a market reference: each day its move is at least [price.model]
+// market_day standard deviations of its own recent moves.
 [[nodiscard]] std::vector<Violation> market_days(const MarketSeries& market,
-                                                 const Calendar& calendar, double threshold = 5.0);
+                                                 const Calendar& calendar, const PriceModel& model);
 
 }  // namespace dorq
