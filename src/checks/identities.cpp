@@ -1770,9 +1770,10 @@ std::vector<BreakCount> count_breaks(const SeriesContext& context) {
     if (!terms) {
       continue;
     }
+    const Terms& judged = *terms;
     BreakCount count{identity.name};
     for (const std::size_t r : context.statements->in_force) {
-      const Judged j = judge_row(*terms, r, *settings);
+      const Judged j = judge_row(judged, r, *settings);
       if (j.complete) {
         ++count.periods;
         count.breaks += static_cast<std::size_t>(j.broken());
