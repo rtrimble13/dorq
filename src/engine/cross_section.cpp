@@ -15,6 +15,7 @@
 #include "checks/coverage.hpp"
 #include "checks/coverage_model.hpp"
 #include "checks/price.hpp"
+#include "checks/statements.hpp"
 #include "core/text.hpp"
 #include "dorq/number.hpp"
 #include "engine/engine.hpp"
@@ -520,6 +521,115 @@ std::vector<Violation> CrossSection::revision_cohorts(std::vector<SeriesResult>&
   return out;
 }
 
+namespace {
+
+// A member's DQ941 reports a DQ952 cohort explains, each quarter it finds missing
+// being one a cohort misses: one condition reported once, at info, linked to it.
+void link_holes(const std::vector<Date>& quarters, SeriesResult& result) {
+  for (Violation& v : result.violations) {
+    if (v.check->code != "DQ941" || !v.date ||
+        std::none_of(v.detail.begin(), v.detail.end(), [](const DetailField& f) {
+          const auto* hypothesis = std::get_if<std::string>(&f.value);
+          return f.key == "hypothesis" && hypothesis != nullptr &&
+                 (*hypothesis == "missing_period" || *hypothesis == "annual_only");
+        })) {
+      continue;
+    }
+    if (!v.period || v.period->period_type != PeriodType::kQuarter) {
+      continue;  // a year missing is its own
+    }
+    const Date first = calendar_quarter(*v.date);
+    const Date last = calendar_quarter(v.end_date.value_or(*v.date));
+    const auto from = std::lower_bound(quarters.begin(), quarters.end(), first);
+    const auto to = std::upper_bound(quarters.begin(), quarters.end(), last);
+    constexpr double kQuarterDays = 91.3;
+    const auto span = std::lround((last.days() - first.days()) / kQuarterDays) + 1;
+    if (from == to || to - from < span) {
+      continue;
+    }
+    v.severity = Severity::kInfo;
+    v.classification = Classification::kDataError;  // the vendor's hole, whoever files
+    v.message += "; part of the DQ952 cohort on " + from->to_string();
+    v.detail.push_back({"cohort_date", from->to_string()});
+  }
+}
+
+}  // namespace
+
+// DQ952 (DE-34): the series missing each calendar quarter, among those that have a
+// quarter either side of it, against the rate on the input's other quarters.
+std::vector<Violation> CrossSection::period_cohorts(std::vector<SeriesResult>& results) const {
+  struct Quarter {
+    std::int64_t expected = 0;
+    std::vector<std::size_t> missing;
+  };
+  std::map<Date, Quarter> quarters;
+  std::int64_t expected_total = 0;
+  std::int64_t missing_total = 0;
+  for (std::size_t i = 0; i < tails_.size() && i < results.size(); ++i) {
+    const CrossSummary& t = tails_[i];
+    for (const Date quarter : t.quarters) {
+      ++quarters[quarter].expected;
+    }
+    for (const Date quarter : t.missing_quarters) {
+      Quarter& q = quarters[quarter];
+      ++q.expected;
+      if (q.missing.empty() || q.missing.back() != i) {
+        q.missing.push_back(i);
+      }
+    }
+    expected_total += static_cast<std::int64_t>(t.quarters.size() + t.missing_quarters.size());
+    missing_total += static_cast<std::int64_t>(t.missing_quarters.size());
+  }
+  std::vector<Violation> out;
+  std::vector<Date> dates;
+  for (const auto& [date, q] : quarters) {
+    const auto k = static_cast<std::int64_t>(q.missing.size());
+    const std::int64_t others = expected_total - q.expected;
+    if (k < cohort_.min_series || others <= 0) {
+      continue;
+    }
+    // Half a hole added, so that a clean rest of the input is no certainty.
+    const double rate =
+        (static_cast<double>(missing_total - k) + 0.5) / static_cast<double>(others);
+    const double expected = rate * static_cast<double>(q.expected);
+    const double tail = stats::poisson_upper_tail(k, expected);
+    if (tail > kRevisionMaxTail) {
+      continue;
+    }
+    dates.push_back(date);
+    std::string ids;
+    for (const std::size_t i : q.missing) {
+      ids += (ids.empty() ? "" : ",") + results[i].id;
+    }
+    Violation v;
+    v.check = &find_check("DQ952")->info();
+    v.severity = Severity::kWarn;
+    v.classification = Classification::kDataError;
+    v.date = date;
+    v.p_error = 1.0 - tail;
+    v.message = with_commas(k) + " of " + with_commas(q.expected) +
+                " series have no quarter ending about " + date.to_string() +
+                ", between quarters they have, against about " + significant(expected, 2) +
+                " (p = " + significant(tail, 2) + "): a hole in the vendor's data, not " +
+                with_commas(k) + " separate gaps: " + member_names(results, q.missing);
+    v.detail = {{"series_missing", k},
+                {"series_expected", q.expected},
+                {"expected_missing", expected},
+                {"p_value", tail},
+                {"members", ids}};
+    out.push_back(std::move(v));
+  }
+  if (!dates.empty()) {
+    for (std::size_t i = 0; i < tails_.size() && i < results.size(); ++i) {
+      if (!tails_[i].missing_quarters.empty()) {
+        link_holes(dates, results[i]);
+      }
+    }
+  }
+  return out;
+}
+
 // DQ306 (DE-22): bars by the day they were loaded, each pattern (a code at warn and
 // above, or "carry") against its rate per bar on the input's other load days, as
 // DQ951 judges a statements day's findings. A first load holding all of history
@@ -941,6 +1051,9 @@ std::vector<Violation> CrossSection::group_failures(std::vector<SeriesResult>& r
 std::vector<Violation> CrossSection::finalize(std::vector<SeriesResult>& results) {
   std::vector<Violation> cohort_violations = cohort_moves(results);
   std::vector<Violation> revisions = revision_cohorts(results);
+  std::vector<Violation> holes = period_cohorts(results);
+  revisions.insert(revisions.end(), std::make_move_iterator(holes.begin()),
+                   std::make_move_iterator(holes.end()));
   std::vector<Violation> loads = load_cohorts(results);
   revisions.insert(revisions.end(), std::make_move_iterator(loads.begin()),
                    std::make_move_iterator(loads.end()));

@@ -35,6 +35,14 @@ class RevisionCohort final : public Check {
   void run(const SeriesContext& /*context*/, std::vector<Violation>& /*out*/) const override {}
 };
 
+// DQ952: many statements series with no row for one quarter, beyond the base rate: a
+// hole in the vendor's data (DE-34; engine/cross_section.cpp; doc/checks/DQ952.md).
+class PeriodGapCohort final : public Check {
+ public:
+  [[nodiscard]] const CheckInfo& info() const noexcept override;
+  void run(const SeriesContext& /*context*/, std::vector<Violation>& /*out*/) const override {}
+};
+
 // DQ306: many series carrying one pattern in bars loaded the same day, beyond the
 // base rate: a load fault (DE-22; engine/cross_section.cpp; doc/checks/DQ306.md).
 // Needs a load-date column on the bars.

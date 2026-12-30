@@ -696,6 +696,16 @@ void read_statement_priors(const toml::table& table, const std::string& where,
              "\"statements.priors\": filing_late, filing_early and filing_amendment must "
              "sum to less than 0.95, leaving an ordinary filing the rest");
       }
+    } else if (key == "period_missing" || key == "period_annual_only" || key == "period_cadence") {
+      // Relative weights, as the identity priors are.
+      const double w = read_double(node, where, path, 1e-6, 0.5);
+      if (key == "period_missing") {
+        priors.period_missing = w;
+      } else if (key == "period_annual_only") {
+        priors.period_annual_only = w;
+      } else {
+        priors.period_cadence = w;
+      }
     } else {
       fail(where, node, "unknown key \"" + path + "\"");
     }
@@ -1346,6 +1356,14 @@ void append_statements(std::string& out, const StatementSettings& settings, bool
       out += "\nfiling_late = " + format_number(p.filing_late);
       out += "\nfiling_early = " + format_number(p.filing_early);
       out += "\nfiling_amendment = " + format_number(p.filing_amendment);
+    }
+    const bool periods = p.period_missing != d.period_missing ||
+                         p.period_annual_only != d.period_annual_only ||
+                         p.period_cadence != d.period_cadence;
+    if (all_sections || periods) {
+      out += "\nperiod_missing = " + format_number(p.period_missing);
+      out += "\nperiod_annual_only = " + format_number(p.period_annual_only);
+      out += "\nperiod_cadence = " + format_number(p.period_cadence);
     }
     out += "\n";
   }

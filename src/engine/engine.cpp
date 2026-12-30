@@ -20,6 +20,7 @@
 #include "checks/integrity.hpp"
 #include "checks/price.hpp"
 #include "checks/statement_rows.hpp"
+#include "checks/statements.hpp"
 #include "dorq/frequency.hpp"
 #include "price/model.hpp"
 
@@ -150,6 +151,15 @@ void summarize_cohorts(const Series& series, bool revisions, bool loads,
   }
 }
 
+// DQ952's part of a statements series: the quarters it has, and those missing.
+void summarize_holes(const SeriesContext& context, bool enabled, CrossSummary& summary) {
+  if (enabled) {
+    QuarterHoles holes = quarter_holes(context);
+    summary.quarters = std::move(holes.present);
+    summary.missing_quarters = std::move(holes.missing);
+  }
+}
+
 // DE-21: the group a series' load fails with, by [coverage] cohort_by's --meta
 // fields: "exchange=XNAS,asset_type=etf"; empty for the whole input.
 std::string load_group(const SeriesMeta* meta, const std::vector<std::string>& by) {
@@ -238,7 +248,7 @@ Engine::Engine(const Config& config, EngineOptions options, ResultSink& sink)
     selections.emplace_back(concat(select, profile.select), concat(config.ignore, profile.ignore));
   }
   for (const Selection& selection : selections) {
-    for (const char* code : {"DQ303", "DQ304", "DQ306", "DQ601", "DQ951"}) {
+    for (const char* code : {"DQ303", "DQ304", "DQ306", "DQ601", "DQ951", "DQ952"}) {
       if (!enables(selection, code)) {
         continue;
       }
@@ -326,6 +336,8 @@ const Engine::Settings& Engine::settings_for(const Series& series) {
         slot->cohort_move = true;
       } else if (info.code == "DQ951") {
         slot->revision_cohort = true;
+      } else if (info.code == "DQ952") {
+        slot->period_cohort = true;
       } else if (info.code == "DQ306") {
         slot->load_cohort = true;
       }
@@ -489,6 +501,7 @@ Engine::Processed Engine::process(Work& work) const {
   }
   summarize_cohorts(series, settings.revision_cohort, settings.load_cohort, result.violations,
                     summary);
+  summarize_holes(context, settings.period_cohort, summary);
   summary.cohort = settings.cohort;
   summary.stale = settings.stale;
   summary.coverage = settings.coverage;

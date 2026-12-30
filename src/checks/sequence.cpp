@@ -150,7 +150,17 @@ Date latest_known(const Series& s) {
   return latest;
 }
 
-enum class Break : std::uint8_t { kMissing, kFiscalYearChange, kMislabel, kNotYetFiled };
+enum class Break : std::uint8_t {
+  kMissing,
+  kFiscalYearChange,
+  kMislabel,
+  kNotYetFiled,
+  kAnnualOnly,
+  kCadence
+};
+constexpr std::array<const char*, 6> kBreakNames{"missing_period", "fiscal_year_change",
+                                                 "mislabel",       "not_yet_filed",
+                                                 "annual_only",    "issuer_cadence"};
 
 Violation break_violation(const CheckInfo& info, const Series& s, const Period& at, Date date,
                           Break kind, const std::string& message, int missing) {
@@ -159,45 +169,97 @@ Violation break_violation(const CheckInfo& info, const Series& s, const Period& 
   v.message = message;
   switch (kind) {
     case Break::kMissing:
-      v.severity = Severity::kWarn;
-      v.p_error = 0.85;
-      break;
+      break;  // the model's p_error and severity: judge_gap
     case Break::kMislabel:
       v.severity = Severity::kWarn;
       v.p_error = 0.8;
       break;
     case Break::kFiscalYearChange:
     case Break::kNotYetFiled:
+    case Break::kAnnualOnly:
+    case Break::kCadence:
       v.severity = Severity::kInfo;
       v.classification = Classification::kMarketFact;
       v.p_error = kind == Break::kNotYetFiled ? 0.1 : 0.0;
       break;
   }
-  constexpr std::array<const char*, 4> kNames{"missing_period", "fiscal_year_change", "mislabel",
-                                              "not_yet_filed"};
-  v.detail.push_back({"hypothesis", std::string{kNames.at(static_cast<std::size_t>(kind))}});
+  v.detail.push_back({"hypothesis", std::string{kBreakNames.at(static_cast<std::size_t>(kind))}});
   if (missing > 0) {
     v.detail.push_back({"periods_missing", static_cast<std::int64_t>(missing)});
   }
   return v;
 }
 
-// A gap of `missing` periods between a and b: missing, a change of fiscal year,
-// or not yet filed.
-void judge_gap(const CheckInfo& info, const SeriesContext& context, const Period& a,
-               const Period& b, PeriodType type, int missing, bool transition,
-               std::vector<Violation>& out) {
-  const Series& s = context.series;
-  const Span span = expected_span(context);
-  const int gap = b.end.days() - a.end.days();
-  // The missing periods' ends, evenly between a and b: on month ends where a and b
-  // are on one.
+// The periods from one of a sequence to the next: one where none is missing.
+int steps_between(const Period& a, const Period& b, PeriodType type) {
+  const double length = type == PeriodType::kQuarter ? kQuarterDays : kYearDays;
+  return static_cast<int>(std::lround((b.end.days() - a.end.days()) / length));
+}
+
+// A gap in a sequence, periods[at - 1] to periods[at], as the model reads it (DE-34).
+struct Gap {
+  std::size_t at = 0;
+  std::size_t last = 0;  // an issuer's cadence: the last gap of its run
+  Break kind = Break::kMissing;
+  std::vector<Date> ends;  // the missing periods' ends, about
+  bool in_cycle = true;    // the labels skip with the gap
+  bool covered = false;    // quarters: each is in a fiscal year the annual rows have
+  int run = 1;             // the gaps of this length in a row, this one included
+  // P(a period is missing from the input), that the issuer reported only the year,
+  // and that this is how often it reports.
+  std::array<double, 3> p{1.0, 0.0, 0.0};
+};
+
+// Whether a quarter ending `end` is in a fiscal year the annual rows have.
+bool year_covers(const std::vector<Period>& years, Date end) {
+  constexpr int kSlack = 10;  // days a quarter's end may be from the calendar's
+  return std::any_of(years.begin(), years.end(), [&](const Period& year) {
+    const int before = year.end.days() - end.days();
+    return before >= -kSlack && before < 365 - kSlack;
+  });
+}
+
+// The gaps, from p on, of the same length in a row: how long the issuer has been
+// reporting this far apart. The first and last gap of the run that holds p.
+std::pair<std::size_t, std::size_t> gap_run(const std::vector<int>& steps, std::size_t p) {
+  std::size_t first = p;
+  std::size_t last = p;
+  while (first > 1 && steps[first - 1] == steps[p]) {
+    --first;
+  }
+  while (last + 1 < steps.size() && steps[last + 1] == steps[p]) {
+    ++last;
+  }
+  return {first, last};
+}
+
+// The issuer's own step beside the gap at p, in periods: two gaps or more of one
+// length on a side, which the gap is a multiple of; else 1.
+int own_step(const std::vector<int>& steps, std::size_t p) {
+  for (const bool after : {false, true}) {
+    if (after ? p + 1 >= steps.size() : p < 2) {
+      continue;
+    }
+    const std::size_t beside = after ? p + 1 : p - 1;
+    const auto [first, last] = gap_run(steps, beside);
+    if (steps[beside] > 1 && last > first && steps[p] > steps[beside] &&
+        steps[p] % steps[beside] == 0) {
+      return steps[beside];
+    }
+  }
+  return 1;
+}
+
+// The missing periods' ends between a and b, a step of `every` periods apart: on
+// month ends where a and b are on one, and within the security's trading life.
+std::vector<Date> missing_ends(const Period& a, const Period& b, PeriodType type, int steps,
+                               int every, const Span& span) {
   const auto month_end = [](Date d) { return Date::from_days(d.days() + 1).day() == 1; };
   const bool monthly = month_end(a.end) && month_end(b.end);
   const int step_months = type == PeriodType::kQuarter ? 3 : 12;
   std::vector<Date> ends;
-  for (int j = 1; j <= missing; ++j) {
-    Date end = Date::from_days(a.end.days() + gap * j / (missing + 1));
+  for (int j = every; j < steps; j += every) {
+    Date end = Date::from_days(a.end.days() + (b.end.days() - a.end.days()) * j / steps);
     if (monthly) {
       const int months = a.end.year() * 12 + (a.end.month() - 1) + step_months * j + 1;
       end = Date::from_days(Date::from_ymd(months / 12, months % 12 + 1, 1).days() - 1);
@@ -206,87 +268,209 @@ void judge_gap(const CheckInfo& info, const SeriesContext& context, const Period
       ends.push_back(end);
     }
   }
-  if (ends.empty()) {
-    return;  // outside the security's trading life, or before the coverage floor
+  return ends;
+}
+
+// How a gap of the issuer's own is weighed against a period missing from the input
+// (doc/checks/DQ941.md):
+// - The annual rows have the year. An issuer that files only the year (before it
+//   registered, or once it caught up late) leaves that; without them it left nothing.
+// - The gap repeats. A period is missing at its rate each time; a cadence, once.
+std::array<double, 3> gap_posterior(const StatementPriors& priors, bool covered, int run) {
+  constexpr double kUncovered = 0.1;
+  const double missing = priors.period_missing;
+  const double annual = priors.period_annual_only * (covered ? 1.0 : kUncovered);
+  const double cadence = priors.period_cadence * std::pow(priors.period_missing, 1 - run);
+  const double sum = missing + annual + cadence;
+  if (!std::isfinite(sum)) {
+    return {0.0, 0.0, 1.0};  // a long run: the cadence, beyond doubt
   }
-  const bool quarters = type == PeriodType::kQuarter;
-  const char* what = quarters ? "quarter" : "year";
-  const bool in_cycle =
-      !quarters || !known(a.label) || !known(b.label) || advance(a.label, missing + 1) == b.label;
-  if (transition && !in_cycle) {
-    out.push_back(break_violation(info, s, b, ends.front(), Break::kFiscalYearChange,
-                                  "a change of fiscal year: " + std::to_string(gap) +
-                                      " days from " + a.end.to_string() + " to " +
-                                      b.end.to_string() + ", where the labels rebase",
-                                  0));
-    return;
+  return {missing / sum, annual / sum, cadence / sum};
+}
+
+// A series' sequence of one period type, and what its gaps are weighed with.
+struct Sequence {
+  const SeriesContext& context;
+  PeriodType type;
+  std::vector<Period> periods;
+  // The label each period should have had: a mislabelled one's is the cycle's, so
+  // that the quarter after it is judged against that.
+  std::vector<FiscalPeriod> labels;
+  std::vector<int> steps;  // steps[p]: from periods[p - 1] to periods[p]
+  std::vector<Period> years;
+  std::vector<Date> year_transitions;
+
+  Sequence(const SeriesContext& of, PeriodType period_type)
+      : context(of),
+        type(period_type),
+        periods(periods_of(of.series, period_type)),
+        steps(periods.size(), 0),
+        years(periods_of(of.series, PeriodType::kAnnual)),
+        year_transitions(transitions(years, *of.statement_settings)) {
+    labels.reserve(periods.size());
+    for (const Period& period : periods) {
+      labels.push_back(period.label);
+    }
+    for (std::size_t p = 1; p < periods.size(); ++p) {
+      // A gap past the spacing is of two periods at least.
+      steps[p] = std::max(days(p) > spacing().second ? 2 : 1,
+                          steps_between(periods[p - 1], periods[p], type));
+    }
+  }
+
+  [[nodiscard]] int days(std::size_t p) const {
+    return periods[p].end.days() - periods[p - 1].end.days();
+  }
+  [[nodiscard]] std::pair<int, int> spacing() const {
+    const StatementSettings& settings = *context.statement_settings;
+    return type == PeriodType::kQuarter ? settings.quarter_spacing : settings.year_spacing;
+  }
+};
+
+// The gap from periods[p - 1] to periods[p], or nullopt where every missing period
+// is outside the security's trading life, or before the coverage floor.
+std::optional<Gap> read_gap(const Sequence& seq, std::size_t p) {
+  const Series& s = seq.context.series;
+  const Period& a = seq.periods[p - 1];
+  const Period& b = seq.periods[p];
+  const bool quarters = seq.type == PeriodType::kQuarter;
+  const int steps = seq.steps[p];
+  Gap gap;
+  gap.at = gap.last = p;
+  gap.ends =
+      missing_ends(a, b, seq.type, steps, own_step(seq.steps, p), expected_span(seq.context));
+  if (gap.ends.empty()) {
+    return std::nullopt;
+  }
+  gap.in_cycle = !quarters || !known(seq.labels[p - 1]) || !known(b.label) ||
+                 advance(seq.labels[p - 1], steps) == b.label;
+  if (!gap.in_cycle && near_transition(seq.year_transitions, a.end, b.end)) {
+    gap.kind = Break::kFiscalYearChange;
+    return gap;
   }
   // Filed after the latest knowledge date the series holds: not yet filed.
   const Lag lag = usual_lag(s, !quarters);
-  if (ends.front().days() + static_cast<int>(lag.median + 3.0 * lag.sd) > latest_known(s).days()) {
-    out.push_back(break_violation(
-        info, s, b, ends.front(), Break::kNotYetFiled,
-        "the " + std::string{what} + " ending about " + ends.front().to_string() +
-            " is not in the input, but would be filed after its latest knowledge date",
-        static_cast<int>(ends.size())));
-    return;
+  if (gap.ends.front().days() + static_cast<int>(lag.median + 3.0 * lag.sd) >
+      latest_known(s).days()) {
+    gap.kind = Break::kNotYetFiled;
+    return gap;
   }
-  const std::string count =
-      std::to_string(ends.size()) + " " + what + (ends.size() == 1 ? "" : "s");
-  Violation v = break_violation(info, s, b, ends.front(), Break::kMissing,
-                                count + " missing between " + a.end.to_string() + " and " +
-                                    b.end.to_string() + " (" + std::to_string(gap) +
-                                    " days), while the security traded" +
-                                    (in_cycle ? "" : "; the labels do not follow either"),
-                                static_cast<int>(ends.size()));
-  if (ends.size() > 1) {
-    v.end_date = ends.back();
+  const auto [first, last] = gap_run(seq.steps, p);
+  gap.run = static_cast<int>(last - first) + 1;
+  gap.covered = quarters && std::all_of(gap.ends.begin(), gap.ends.end(),
+                                        [&](Date end) { return year_covers(seq.years, end); });
+  gap.p = gap_posterior(seq.context.statement_config().priors, gap.covered, gap.run);
+  if (gap.p[2] > gap.p[0] && gap.p[2] > gap.p[1]) {
+    gap.kind = Break::kCadence;
+    gap.last = last;
+  } else if (gap.p[1] > gap.p[0]) {
+    gap.kind = Break::kAnnualOnly;
   }
-  // The raw score (DE-02): how overdue the first missing period's filing is, in
-  // the issuer's usual lag's spreads past its median. A period is missing from 3
-  // spreads, which scores 0; the score rises towards 1. With a map of DQ941's own,
-  // p_error is the score through it, and the severity follows.
-  const double overdue =
-      (static_cast<double>(latest_known(s).days() - ends.front().days()) - lag.median) / lag.sd;
-  const double score = overdue > 3.0 ? 1.0 - 3.0 / overdue : 0.0;
-  v.detail.push_back({"score", score});
+  return gap;
+}
+
+// The report of a gap: a period missing, a change of fiscal year, a period not yet
+// filed, or the issuer's own reporting.
+Violation gap_violation(const CheckInfo& info, const Sequence& seq, const Gap& gap) {
+  const SeriesContext& context = seq.context;
+  const Series& s = context.series;
+  const Period& a = seq.periods[gap.at - 1];
+  const Period& b = seq.periods[gap.at];
+  const std::string what = seq.type == PeriodType::kQuarter ? "quarter" : "year";
+  const std::string from = a.end.to_string();
+  const std::string to = b.end.to_string();
+  const std::string days = std::to_string(seq.days(gap.at));
+  const std::string first = gap.ends.front().to_string();
+  const auto missing = static_cast<int>(gap.ends.size());
+  if (gap.kind == Break::kFiscalYearChange) {
+    return break_violation(info, s, b, gap.ends.front(), gap.kind,
+                           "a change of fiscal year: " + days + " days from " + from + " to " + to +
+                               ", where the labels rebase",
+                           0);
+  }
+  if (gap.kind == Break::kNotYetFiled) {
+    return break_violation(info, s, b, gap.ends.front(), gap.kind,
+                           "the " + what + " ending about " + first +
+                               " is not in the input, but would be filed after its latest "
+                               "knowledge date",
+                           missing);
+  }
+  std::string message;
+  if (gap.kind == Break::kCadence) {
+    message = "the issuer reports every " + std::to_string(seq.steps[gap.at]) + " " + what +
+              "s from " + from + " to " + seq.periods[gap.last].end.to_string() + " (" +
+              std::to_string(gap.run) + " gaps of one length in a row): its own cadence, not " +
+              what + "s missing";
+  } else {
+    message =
+        std::to_string(missing) + " " + what + (missing == 1 ? "" : "s") + " missing between " +
+        from + " and " + to + " (" + days + " days), while the security traded" +
+        (gap.in_cycle ? "" : "; the labels do not follow either") +
+        (gap.covered ? "; the annual rows cover " + std::string{missing == 1 ? "it" : "them"} +
+                           ", as where an issuer files only the year"
+                     : "");
+  }
+  Violation v = break_violation(info, s, b, gap.ends.front(), gap.kind, message, missing);
+  if (gap.kind == Break::kCadence) {
+    v.end_date = seq.periods[gap.last].end;
+  } else if (missing > 1) {
+    v.end_date = gap.ends.back();
+  }
+  // The raw score (DE-02) is the model's: with a map of DQ941's own, p_error is the
+  // score through it, and the severity follows. Without one it is at most warn: a
+  // period the issuer never filed is not in the input either, and only its filings
+  // tell the two apart.
+  const double score = gap.p[0];
+  v.p_error = score;
+  v.severity = std::min(Severity::kWarn,
+                        context.thresholds.for_probability(score).value_or(Severity::kInfo));
   if (const auto p = context.statement_config().calibration.apply_score(info.code, score)) {
     v.p_error = *p;
     v.severity = context.thresholds.for_probability(*p).value_or(Severity::kInfo);
   }
+  v.detail.push_back({"score", score});
+  v.detail.push_back({"annual_rows_cover", gap.covered});
+  v.detail.push_back({"gaps_in_a_row", static_cast<std::int64_t>(gap.run)});
+  v.hypotheses = {
+      {"missing_period", gap.p[0]}, {"annual_only", gap.p[1]}, {"issuer_cadence", gap.p[2]}};
+  if (gap.kind == Break::kCadence) {
+    return v;
+  }
   SuggestedAction action{"load_period", {}, {}};
-  action.fields.push_back({"fiscal_date", ends.front().to_string()});
-  action.text = "load the " + std::string{what} + " ending about " + ends.front().to_string() +
-                " from its filing";
+  action.fields.push_back({"fiscal_date", first});
+  action.text = "load the " + what + " ending about " + first + " from its filing" +
+                (gap.kind == Break::kAnnualOnly ? ", if the issuer filed one" : "");
   v.suggested_action = std::move(action);
-  out.push_back(std::move(v));
+  return v;
 }
 
 // One period type's sequence: each break in its spacing or its labels.
 void judge_sequence(const CheckInfo& info, const SeriesContext& context, PeriodType type,
-                    const std::vector<Date>& year_transitions, std::vector<Violation>& out) {
+                    std::vector<Violation>& out) {
   const Series& s = context.series;
   const StatementSettings& settings = *context.statement_settings;
-  const std::vector<Period> periods = periods_of(s, type);
+  Sequence seq(context, type);
+  const std::vector<Period>& periods = seq.periods;
+  std::vector<FiscalPeriod>& labels = seq.labels;
   const bool quarters = type == PeriodType::kQuarter;
-  const auto [low, high] = quarters ? settings.quarter_spacing : settings.year_spacing;
-  const double length = quarters ? kQuarterDays : kYearDays;
-  // The label each period should have had: a mislabelled one's is the cycle's, so
-  // that the quarter after it is judged against that.
-  std::vector<FiscalPeriod> labels;
-  labels.reserve(periods.size());
-  for (const Period& period : periods) {
-    labels.push_back(period.label);
-  }
+  const auto [low, high] = seq.spacing();
+  std::size_t reported = 0;  // the last gap of the last cadence reported: one report a run
   for (std::size_t p = 1; p < periods.size(); ++p) {
     Period a = periods[p - 1];
     a.label = labels[p - 1];
     const Period& b = periods[p];
-    const int gap = b.end.days() - a.end.days();
-    const bool transition = near_transition(year_transitions, a.end, b.end);
+    const int gap = seq.days(p);
+    const bool transition = near_transition(seq.year_transitions, a.end, b.end);
     if (gap > high) {
-      const int missing = std::max(1, static_cast<int>(std::lround(gap / length)) - 1);
-      judge_gap(info, context, a, b, type, missing, transition, out);
+      if (p <= reported) {
+        continue;
+      }
+      if (const std::optional<Gap> found = read_gap(seq, p)) {
+        out.push_back(gap_violation(info, seq, *found));
+        if (found->kind == Break::kCadence) {
+          reported = found->last;
+        }
+      }
       continue;
     }
     if (!quarters) {
@@ -353,10 +537,39 @@ void PeriodGap::run(const SeriesContext& context, std::vector<Violation>& out) c
   if (s.kind != SeriesKind::kStatements || s.size() == 0 || context.statement_settings == nullptr) {
     return;
   }
-  const std::vector<Date> years =
-      transitions(periods_of(s, PeriodType::kAnnual), *context.statement_settings);
-  judge_sequence(info(), context, PeriodType::kQuarter, years, out);
-  judge_sequence(info(), context, PeriodType::kAnnual, years, out);
+  judge_sequence(info(), context, PeriodType::kQuarter, out);
+  judge_sequence(info(), context, PeriodType::kAnnual, out);
+}
+
+Date calendar_quarter(Date end) noexcept {
+  const Date middle = Date::from_days(end.days() - 45);  // inside the quarter it is of
+  const int quarter = middle.year() * 4 + (middle.month() - 1) / 3 + 1;
+  return Date::from_days(Date::from_ymd(quarter / 4, quarter % 4 * 3 + 1, 1).days() - 1);
+}
+
+QuarterHoles quarter_holes(const SeriesContext& context) {
+  QuarterHoles out;
+  if (context.series.kind != SeriesKind::kStatements || context.series.size() == 0 ||
+      context.statement_settings == nullptr) {
+    return out;
+  }
+  const Sequence seq(context, PeriodType::kQuarter);
+  const int high = seq.spacing().second;
+  for (std::size_t p = 0; p < seq.periods.size(); ++p) {
+    if (p > 0 && seq.days(p) > high) {
+      const std::optional<Gap> gap = read_gap(seq, p);
+      // A gap of a year or more is an era of the series' own, not one night's hole.
+      constexpr std::size_t kLongest = 3;
+      if (gap && gap->ends.size() <= kLongest &&
+          (gap->kind == Break::kMissing || gap->kind == Break::kAnnualOnly)) {
+        for (const Date end : gap->ends) {
+          out.missing.push_back(calendar_quarter(end));
+        }
+      }
+    }
+    out.present.push_back(calendar_quarter(seq.periods[p].end));
+  }
+  return out;
 }
 
 const CheckInfo& StatementsStale::info() const noexcept {

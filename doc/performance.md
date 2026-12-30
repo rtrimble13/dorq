@@ -135,7 +135,7 @@ findings at warn and above that this input's random values make (identity and ti
 breaks on nearly every series), held for DQ951: about 1.7 KB each. fafnir's own
 history makes a few per cent of that. The engine holds results only from the first
 series of a kind an enabled cross-sectional check applies to: DQ303, DQ304 and DQ601
-judge bars, so a statements run with `--ignore DQ951` streams (on 4,000 of these
+judge bars, so a statements run with `--ignore DQ951,DQ952` streams (on 4,000 of these
 securities, 14 MB against 291 MB holding).
 
 ## Statements (DR-0910)

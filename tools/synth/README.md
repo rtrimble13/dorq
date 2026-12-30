@@ -410,7 +410,7 @@ has one.
 | `annual_in_quarter` | DQ916 | 3 quarters holding their fiscal year's flows |
 | `ytd_one_quarter` | DQ916 | 2 fiscal years whose Q2 holds the half year or Q3 the nine months, on one statement (DE-23, its own random stream) |
 | `ytd_partial_chain` | DQ916 | 2 fiscal years whose Q2 and Q3 hold the year to date, Q4 its own quarter |
-| `ytd_no_q4` | DQ916 | 2 fiscal years with no Q4 in force (on every statement; a `missing_quarter` label too) whose Q2 and Q3 hold the year to date |
+| `ytd_no_q4` | DQ916 | 2 fiscal years with no Q4 in force (on every statement; an `hn_covered_quarter` label too) whose Q2 and Q3 hold the year to date |
 | `identity_dropped_field`, `identity_doubled_field` | DQ903, DQ911 | 4 totals missing one of their terms, and 4 counting one twice. A label expects DQ903, which names the term; or, where the total breaks another identity that holds on the row, the total (DE-12: one change of it repairs both, so the two breaks are one report on it). A second, on the total, expects DQ911, which sees the total off its series where the term is a large part of it (and DQ915, where the total is left at 0) |
 | `split_missing` | DQ921 | 3 splits that are not on file (a context gap). A split whose quarters an event already holds is always on file and its counts right |
 | `counts_wrong_terms` | DQ921 | 3 quarters, the first known after a split on file, whose share counts are left in the old terms |
@@ -419,7 +419,8 @@ has one.
 | `amendment_date` | DQ931 | 3 10-Qs dated 20–60 days after the next quarter's filing |
 | `corrected_bad_version` | DQ932, DQ912 | 3 quarterly rows filed at ×1,000 or ×0.001 and restated right: the old version wrong, which DQ932 reports on version 1 |
 | `load_fault`, `load_fault_member` | DQ951; DQ912, DQ932 | a night's load, 4–9 days after the backfill, that stored 4 series' new versions at ×1,000: one DQ951 on that night (`*`), and each member's new version (DQ932 at info, linked) |
-| `missing_quarter` | DQ941 | 4 quarters missing from all three statements |
+| `missing_year_end`, `missing_year` | DQ941 | (DE-34, its own random stream) 4 10-Ks never loaded, the year's last quarter and the year both missing, and 2 whole years missing |
+| `vendor_hole` | DQ952 | (DE-34) one calendar quarter missing from 4–8 series (`*`), each member an `hn_vendor_hole_member`: DQ941 at info, linked. On the seeds where four fit (23 of 1–24) |
 | `restatement_x1000` | DQ932, DQ912 | 3 restatements whose new version is the old one at ×1,000: a row at ×1,000 in the in-force view too |
 | `statements_missing` | DQ943 | `MIS01`, which expects statements and has none |
 | `duplicate_row` | DQ901 | 3 rows written twice |
@@ -441,6 +442,9 @@ has one.
 | `mapping_every_period` | DQ903 | (DE-11) one industrial's total assets stored as its current assets in every version, its balance-sheet gap a median 55% or more of its largest term: DQ903 reports it once for the series, at warn. Placed last, on a company with no other fault and no hard negative a series-level report would overlap, so on the seeds where one fits (7 and 8 of 1–8) |
 | `hn_reclassification`, `hn_restatement` | - | each restatement's year and statement (DQ9) |
 | `hn_split_on_file` | - | every other split, from the last period known before it to the first after (DQ92) |
+| `hn_covered_quarter` | - | 4 quarters missing from all three statements, and `ytd_no_q4`'s, in years the annual rows have: what an issuer that filed only the year leaves too (`missing_quarter`, DQ941's fault, before 0.25.0) |
+| `hn_annual_only_era` | - | (DE-34) 3 runs of 1–3 years filed as years only (DQ941) |
+| `hn_semiannual` | - | (DE-34) 2 runs of 2–4 years with only Q2 and Q4 (DQ941) |
 | `hn_delisted` | - | each delisted company, from its last period (DQ94) |
 | `delinquent_filer` | DQ942 | one industrial, still trading, whose last three quarters never arrived: stale at the universe's last session |
 | `mislabelled_quarter` | DQ941 | 2 quarters labelled as the next (Q2 as Q3), one quarter after the one before: a mislabel, told apart from a missing quarter |
@@ -526,6 +530,7 @@ bounds:
 - coverage and freshness (DR-0910) at warn, with `--as-of 2026-10-30`, the
   universe's last session: DQ941 at precision and recall 0.9, DQ942 and DQ943 at
   1.0, and no DQ944 at warn (a foreign filer's currency is info);
+- DQ952 (DE-34) at 1.0, and no DQ941 at warn on what an issuer's own reporting leaves;
 - the value model (DR-0906) at warn: DQ912 at precision 0.95 and recall 0.9, DQ911
   at precision 0.75 and DQ913 at precision 0.9. Their recall otherwise is left to
   the evidence a single value leaves: a value in no identity and no quarter sum

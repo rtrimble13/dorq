@@ -212,6 +212,9 @@ identity_unexplained = 0.3499377491111553
 filing_late = 0.01    # DQ931: each in [1e-6, 0.5], the three below 0.95 together
 filing_early = 0.002
 filing_amendment = 0.002
+period_missing = 0.01  # DQ941: relative weights, each in [1e-6, 0.5] (DE-34)
+period_annual_only = 0.03
+period_cadence = 0.0002
 
 [statements.calibration]  # from dorq calibrate on statements: see doc/calibration.md
 version = ""

@@ -107,6 +107,10 @@ struct CrossSummary {
   // carries ("carry": a bar with no volume at the close before, on a series that
   // trades most sessions).
   bool load_cohort = false;
+  // DQ952 (statements): the calendar quarters the series has, and those missing
+  // between two it has.
+  std::vector<Date> quarters;
+  std::vector<Date> missing_quarters;
 };
 
 // DQ303 cohort-gap and DQ304 stale-feed. Fed every series' summary in input
@@ -155,6 +159,8 @@ class CrossSection {
   [[nodiscard]] std::vector<Violation> cohort_moves(std::vector<SeriesResult>& results);
   // DQ951 (doc/checks/DQ951.md).
   [[nodiscard]] std::vector<Violation> revision_cohorts(std::vector<SeriesResult>& results) const;
+  // DQ952 (doc/checks/DQ952.md).
+  [[nodiscard]] std::vector<Violation> period_cohorts(std::vector<SeriesResult>& results) const;
   // DQ306 (doc/checks/DQ306.md).
   [[nodiscard]] std::vector<Violation> load_cohorts(std::vector<SeriesResult>& results) const;
   // DQ303's latent load failure per group and session, and the DQ301 reports it

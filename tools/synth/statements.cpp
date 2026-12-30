@@ -1153,7 +1153,10 @@ void Simulation::count_shares(std::size_t t, Values& v, const Trades& trades) {
 class Universe {
  public:
   explicit Universe(std::uint64_t seed)
-      : rng_(seed + 0x5354415445ULL), de11_(seed + 0x44453131ULL), de23_(seed + 0x44453233ULL) {}
+      : rng_(seed + 0x5354415445ULL),
+        de11_(seed + 0x44453131ULL),
+        de23_(seed + 0x44453233ULL),
+        de34_(seed + 0x44453334ULL) {}
 
   void build();
   void write(const std::filesystem::path& dir) const;
@@ -1201,6 +1204,7 @@ class Universe {
   void mislabelled_quarters();
   void filing_faults();
   void missing_quarters();
+  void period_gaps();
   void restated_at_scale();
   void key_faults();
   void impossible_values();
@@ -1215,6 +1219,8 @@ class Universe {
   Rng de11_;
   // DE-23's partial year-to-date cases, likewise.
   Rng de23_;
+  // DE-34's period gaps, likewise.
+  Rng de34_;
   dorq::Calendar calendar_{dorq::CalendarKind::kXnys};
   std::vector<Company> companies_;
   std::vector<Label> labels_;
@@ -1959,8 +1965,8 @@ void Universe::partial_cumulative() {
             row.removed = true;
           }
         }
-        Label missing{c.id, c.quarters[last].end, c.quarters[last].end, "missing_quarter", "DQ941",
-                      ""};
+        Label missing{c.id,   c.quarters[last].end, c.quarters[last].end, "hn_covered_quarter", "",
+                      "DQ941"};
         missing.type = PeriodType::kQuarter;
         labels_.push_back(missing);
       }
@@ -2034,8 +2040,9 @@ void Universe::identity_breaks() {
 void Universe::mapping_faults() {
   std::set<std::string> taken;
   for (const Label& l : labels_) {
-    if (!l.expect.empty() || (!l.codes.empty() && std::string_view{"DQ903"}.starts_with(l.codes) &&
-                              (!l.statement || *l.statement == kBal))) {
+    if (!l.expect.empty() || l.kind == "hn_covered_quarter" ||
+        (!l.codes.empty() && std::string_view{"DQ903"}.starts_with(l.codes) &&
+         (!l.statement || *l.statement == kBal))) {
       taken.insert(l.series);
     }
   }
@@ -2199,7 +2206,8 @@ void Universe::filing_faults() {
   }
 }
 
-// A quarter missing from all three statements.
+// A quarter missing from all three statements, in a year the annual rows have: what
+// an issuer that filed only the year leaves too, so info at most (DE-34).
 void Universe::missing_quarters() {
   for (int done = 0, tries = 0; done < 4 && tries < 5000; ++tries) {
     Company& c = any();
@@ -2212,9 +2220,125 @@ void Universe::missing_quarters() {
         row.removed = true;
       }
     }
-    Label label{c.id, c.quarters[t].end, c.quarters[t].end, "missing_quarter", "DQ941", ""};
+    Label label{c.id, c.quarters[t].end, c.quarters[t].end, "hn_covered_quarter", "", "DQ941"};
     label.type = PeriodType::kQuarter;
     labels_.push_back(label);
+    ++done;
+  }
+}
+
+// DE-34: holes in the periods, and what looks like one (DQ941, DQ952). Placed last,
+// on spans no other fault or event has taken.
+void Universe::period_gaps() {
+  const auto draw = [this]() -> Company& {
+    return companies_[static_cast<std::size_t>(
+        de34_.integer(0, static_cast<int>(companies_.size()) - 1))];
+  };
+  // The first quarter of a fiscal year of four, `years` of which fit with a year
+  // either side; or kNoQuarter.
+  const auto pick_years = [this](const Company& c, int years) {
+    const auto n = static_cast<int>(c.quarters.size());
+    if (c.change_year != 0 || n < 4 * years + 16) {
+      return kNoQuarter;
+    }
+    return year_first(c, static_cast<std::size_t>(de34_.integer(5, n - 6 - 4 * years)));
+  };
+  const auto remove = [](Company& c, std::size_t from, std::size_t to, auto gone) {
+    for (Row& row : c.rows) {
+      if (from <= row.quarter && row.quarter <= to && gone(row)) {
+        row.removed = true;
+      }
+    }
+  };
+  const auto quarterly = [](const Row& row) { return row.type == PeriodType::kQuarter; };
+  // A missing period's end is estimated, a few days off in a 52/53-week year.
+  constexpr int kAbout = 7;
+  const auto label = [this](const Company& c, std::size_t from, std::size_t to, const char* kind,
+                            const char* expect, const char* codes) {
+    labels_.emplace_back(c.id, plus_days(c.quarters[from].end, -kAbout),
+                         plus_days(c.quarters[to].end, kAbout), kind, expect, codes);
+  };
+
+  // A vendor's hole: one calendar quarter missing from many series (one DQ952), each
+  // member's own report at info.
+  const auto at = [](const Company& c, Date end) {
+    const auto it = std::find_if(c.quarters.begin(), c.quarters.end(),
+                                 [&](const Quarter& q) { return q.end == end; });
+    return static_cast<std::size_t>(it - c.quarters.begin());
+  };
+  for (int tries = 0; tries < 200; ++tries) {
+    const int month = 3 * de34_.integer(1, 3);
+    const Date hole = month_end(de34_.integer(2010, 2023), month, false);
+    std::vector<Company*> members;
+    for (Company& c : companies_) {
+      const std::size_t t = at(c, hole);
+      if (t >= 5 && t + 6 < c.quarters.size() && !c.quarters[t].year_end &&
+          c.source[t] == KnowledgeSource::kFiled && members.size() < 8 && de34_.chance(0.95)) {
+        members.push_back(&c);
+      }
+    }
+    std::erase_if(members, [&](Company* c) {
+      const std::size_t from = year_first(*c, at(*c, hole)) - 1;
+      const std::size_t to = std::min(year_last(*c, at(*c, hole)) + 1, c->quarters.size() - 1);
+      return std::any_of(c->busy.begin() + static_cast<std::ptrdiff_t>(from),
+                         c->busy.begin() + static_cast<std::ptrdiff_t>(to) + 1,
+                         [](bool taken) { return taken; });
+    });
+    if (members.size() < 4) {
+      continue;
+    }
+    for (Company* c : members) {
+      const std::size_t t = at(*c, hole);
+      reserve(*c, t, t);
+      remove(*c, t, t, quarterly);
+      label(*c, t, t, "hn_vendor_hole_member", "", "DQ941");
+    }
+    labels_.emplace_back("*", hole, hole, "vendor_hole", "DQ952", "");
+    break;
+  }
+
+  // A 10-K never loaded: the year's last quarter and the year both missing; and
+  // every row of a year missing.
+  for (const bool whole : {false, true}) {
+    for (int done = 0, tries = 0; done < (whole ? 2 : 4) && tries < 5000; ++tries) {
+      Company& c = draw();
+      const std::size_t first = pick_years(c, 1);
+      if (first == kNoQuarter || !reserve(c, first, first + 3)) {
+        continue;
+      }
+      const std::size_t from = whole ? first : first + 3;
+      remove(c, from, first + 3, [](const Row&) { return true; });
+      label(c, from, first + 3, whole ? "missing_year" : "missing_year_end", "DQ941", "");
+      ++done;
+    }
+  }
+
+  // The issuer filed only the year for some years; or, for longer, only its half
+  // years.
+  for (int done = 0, tries = 0; done < 3 && tries < 5000; ++tries) {
+    Company& c = draw();
+    const int years = de34_.integer(1, 3);
+    const std::size_t first = pick_years(c, years);
+    const std::size_t last = first + static_cast<std::size_t>(4 * years) - 1;
+    if (first == kNoQuarter || !reserve(c, first, last)) {
+      continue;
+    }
+    remove(c, first, last, quarterly);
+    label(c, first, last, "hn_annual_only_era", "", "DQ941");
+    ++done;
+  }
+  for (int done = 0, tries = 0; done < 2 && tries < 5000; ++tries) {
+    Company& c = draw();
+    const int years = de34_.integer(2, 4);
+    const std::size_t first = pick_years(c, years);
+    const std::size_t last = first + static_cast<std::size_t>(4 * years) - 1;
+    if (first == kNoQuarter || !reserve(c, first, last)) {
+      continue;
+    }
+    remove(c, first, last, [&](const Row& row) {
+      return quarterly(row) && c.quarters[row.quarter].number % 2 == 1;
+    });
+    label(c, first, last, "hn_semiannual", "", "DQ941");
     ++done;
   }
 }
@@ -2833,6 +2957,7 @@ void Universe::build() {
   faults();
   whole_series_labels();
   mapping_faults();
+  period_gaps();
 }
 
 // ---------------------------------------------------------------------------
@@ -3003,6 +3128,7 @@ struct Cover {
   Date first;
   Date last;
   bool fault = false;
+  bool hole = false;  // periods missing: no tie across them holds
   std::string kind;
   std::string statement;
   std::string type;
@@ -3028,6 +3154,7 @@ std::vector<Cover> read_covers(const std::filesystem::path& path) {
     c.first = dorq::parse_date(row.at(col("first"))).value_or(Date{});
     c.last = dorq::parse_date(row.at(col("last"))).value_or(Date{});
     c.fault = !row.at(col("expect")).empty();
+    c.hole = row.at(col("codes")) == "DQ941";
     c.kind = row.at(col("kind"));
     c.statement = row.at(col("statement"));
     c.type = row.at(col("period_type"));
@@ -3065,7 +3192,8 @@ class Verifier {
   }
 
   // Whether a fault label of the series (and of `statement`, unless that is
-  // empty) overlaps [from, to], or a structural gap for `identity` covers `to`.
+  // empty), or one of periods missing, overlaps [from, to], or a structural gap for `identity`
+  // covers `to`.
   [[nodiscard]] bool span_covered(const std::string& series, Date from, Date to,
                                   std::string_view identity, std::string_view statement) const {
     return std::any_of(covers_.begin(), covers_.end(), [&](const Cover& c) {
@@ -3073,7 +3201,7 @@ class Verifier {
           (!statement.empty() && !c.statement.empty() && c.statement != statement)) {
         return false;
       }
-      if (c.fault) {
+      if (c.fault || c.hole) {
         return c.first <= to && from <= c.last;
       }
       return c.identity == identity && c.first <= to && to <= c.last;

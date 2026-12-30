@@ -157,8 +157,8 @@ DQ932 recall 0.9
 DQ951 precision 1.0
 DQ951 recall 1.0
 # Coverage and freshness (DR-0910), at warn, with --as-of the universe's last
-# session: a missing quarter or a mislabelled one, a delinquent filer, and a
-# security the metadata expects statements for with none. A change of fiscal year
+# session: a missing year end or year, or a mislabelled quarter, a delinquent filer,
+# and a security the metadata expects statements for with none. A change of fiscal year
 # is info at most (hn_fiscal_year_change), a delisted company is never stale
 # (hn_delisted), and a foreign filer's currency is info (DQ944).
 DQ941 precision 0.9
@@ -168,6 +168,14 @@ DQ942 recall 1.0
 DQ943 precision 1.0
 DQ943 recall 1.0
 DQ944 max 0
+# DE-34: one quarter missing from many series is one hole in the vendor's data; and
+# what an issuer that files only its years or its half years leaves is no fault.
+DQ952 precision 1.0
+DQ952 recall 1.0
+hn_covered_quarter max 0
+hn_vendor_hole_member max 0
+hn_annual_only_era max 0
+hn_semiannual max 0
 # Real events and real data, which no statement check may report at warn.
 hn_acquisition max 0
 hn_stock_acquisition max 0

@@ -63,6 +63,20 @@ const CheckInfo& RevisionCohort::info() const noexcept {
   return kInfo;
 }
 
+const CheckInfo& PeriodGapCohort::info() const noexcept {
+  static const CheckInfo kInfo{
+      .code = "DQ952",
+      .name = "period-gap-cohort",
+      .summary =
+          "many statements series missing the same quarter: a hole in the vendor's data, "
+          "not separate gaps",
+      .default_severity = Severity::kWarn,
+      .applies = Applies::kStatements,
+      .cross_sectional = true,
+  };
+  return kInfo;
+}
+
 std::vector<Violation> market_days(const MarketSeries& market, const Calendar& calendar,
                                    double threshold) {
   // The market's own volatility per session, from the moves before each day: a

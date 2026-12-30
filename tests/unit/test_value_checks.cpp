@@ -463,7 +463,8 @@ prior_weight = 8
         "[statements.priors]\nflow_scale = 0\n", "[statements.priors]\nreal_change = 0.5\n",
         "[statements.priors]\nidentity_structural = 0\n",
         "[statements.priors]\nidentity_unexplained = 2\n",
-        "[statements.priors]\nfiling_late = 0.6\n",
+        "[statements.priors]\nfiling_late = 0.6\n", "[statements.priors]\nperiod_missing = 0\n",
+        "[statements.priors]\nperiod_cadence = 0.6\n",
         "[statements.priors]\nfiling_late = 0.5\nfiling_early = 0.3\nfiling_amendment = 0.2\n",
         "[statements.calibration]\ndq95 = [[0.1, 0.2]]\n",
         "[statements.calibration]\ndq91 = [[0.5, 0.4], [0.2, 0.6]]\n",
@@ -496,6 +497,9 @@ identity_unexplained = 0.2
 filing_late = 0.02
 filing_early = 0.001
 filing_amendment = 0.003
+period_missing = 0.02
+period_annual_only = 0.05
+period_cadence = 0.001
 
 [statements.calibration]
 version = "fafnir 2026-11"
@@ -510,6 +514,9 @@ dq93 = [[0.1, 0.05], [0.5, 0.25], [0.9, 0.95]]
   CHECK(p.identity_field_error == doctest::Approx(1.0));
   CHECK(p.filing_late == doctest::Approx(0.02));
   CHECK(p.filing_amendment == doctest::Approx(0.003));
+  CHECK(p.period_missing == doctest::Approx(0.02));
+  CHECK(p.period_annual_only == doctest::Approx(0.05));
+  CHECK(p.period_cadence == doctest::Approx(0.001));
   const dorq::StatementCalibration& c = config.statements.calibration;
   CHECK(c.version == "fafnir 2026-11");
   CHECK(c.maps.at(0).size() == 2);
@@ -538,7 +545,8 @@ dq93 = [[0.1, 0.05], [0.5, 0.25], [0.9, 0.95]]
     CAPTURE(code);
     CHECK(dorq::StatementCalibration::mapped(code));
   }
-  for (const char* code : {"DQ901", "DQ902", "DQ941", "DQ943", "DQ944", "DQ951", "DQ201"}) {
+  for (const char* code :
+       {"DQ901", "DQ902", "DQ941", "DQ943", "DQ944", "DQ951", "DQ952", "DQ201"}) {
     CAPTURE(code);
     CHECK_FALSE(dorq::StatementCalibration::mapped(code));
   }
@@ -866,7 +874,7 @@ dq904 = [[0.0, 0.2], [1.0, 0.6]]
     CHECK(dorq::StatementCalibration::scored(code));
     CHECK(dorq::StatementCalibration::takes_code_map(code));
   }
-  for (const char* code : {"DQ901", "DQ943", "DQ944", "DQ951"}) {
+  for (const char* code : {"DQ901", "DQ943", "DQ944", "DQ951", "DQ952"}) {
     CAPTURE(code);
     CHECK_FALSE(dorq::StatementCalibration::takes_code_map(code));
   }

@@ -373,6 +373,13 @@ struct StatementPriors {
   double filing_late = 0.01;
   double filing_early = 0.002;
   double filing_amendment = 0.002;
+  // DQ941 (DE-34), relative to each other: that a period between two the input has is
+  // missing from it; that the issuer reported only the year (for a hole the annual
+  // rows cover; a tenth of this for one they do not); and that the issuer reports
+  // this far apart, which each further gap of the same length makes likelier.
+  double period_missing = 0.01;
+  double period_annual_only = 0.03;
+  double period_cadence = 0.0002;
 
   bool operator==(const StatementPriors&) const = default;
 };
