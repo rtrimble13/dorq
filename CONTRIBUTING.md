@@ -92,7 +92,9 @@ For a given binary, input and configuration, dorq's output is fixed
 ## Fuzzing
 
 The readers (and every check behind them), the config parser and the reference
-calendar reader have libFuzzer targets in `fuzz/`. CI runs each one for a minute on every pull request. Locally,
+calendar reader have libFuzzer targets in `fuzz/`. CI runs each one for a minute on every pull request.
+CI's tests run once per change: after a merge that leaves on main exactly the files the
+pull request tested, only the version rules and lint run (`.github/scripts/already_tested.sh`). Locally,
 with Clang and its runtime (`libclang-rt-18-dev` on Ubuntu):
 
 ```bash
