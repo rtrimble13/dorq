@@ -151,6 +151,15 @@ void summarize_cohorts(const Series& series, bool revisions, bool loads,
   }
 }
 
+// DQ952's part of a statements series: the quarters it has, and those missing.
+void summarize_holes(const SeriesContext& context, bool enabled, CrossSummary& summary) {
+  if (enabled) {
+    QuarterHoles holes = quarter_holes(context);
+    summary.quarters = std::move(holes.present);
+    summary.missing_quarters = std::move(holes.missing);
+  }
+}
+
 // DE-21: the group a series' load fails with, by [coverage] cohort_by's --meta
 // fields: "exchange=XNAS,asset_type=etf"; empty for the whole input.
 std::string load_group(const SeriesMeta* meta, const std::vector<std::string>& by) {
@@ -492,11 +501,7 @@ Engine::Processed Engine::process(Work& work) const {
   }
   summarize_cohorts(series, settings.revision_cohort, settings.load_cohort, result.violations,
                     summary);
-  if (statements && settings.period_cohort) {
-    QuarterHoles holes = quarter_holes(context);
-    summary.quarters = std::move(holes.present);
-    summary.missing_quarters = std::move(holes.missing);
-  }
+  summarize_holes(context, settings.period_cohort, summary);
   summary.cohort = settings.cohort;
   summary.stale = settings.stale;
   summary.coverage = settings.coverage;
