@@ -1158,7 +1158,8 @@ class Universe {
         de11_(seed + 0x44453131ULL),
         de23_(seed + 0x44453233ULL),
         de34_(seed + 0x44453334ULL),
-        de33_(seed + 0x44453333ULL) {}
+        de33_(seed + 0x44453333ULL),
+        de31_(seed + 0x44453331ULL) {}
 
   void build();
   void write(const std::filesystem::path& dir) const;
@@ -1208,6 +1209,9 @@ class Universe {
   void missing_quarters();
   void period_gaps();
   void share_changes();
+  Date next_restatement(const Company& c, std::size_t t);
+  void sparse_restatements();
+  void wrong_restatements();
   void missing_splits();
   void uneven_lags();
   void restated_at_scale();
@@ -1228,6 +1232,8 @@ class Universe {
   Rng de34_;
   // DE-33's share counts and filing lags, likewise.
   Rng de33_;
+  // DE-31's restatements beside periods that were not restated, likewise.
+  Rng de31_;
   dorq::Calendar calendar_{dorq::CalendarKind::kXnys};
   std::vector<Company> companies_;
   std::vector<Label> labels_;
@@ -2391,6 +2397,132 @@ void Universe::uneven_lags() {
   }
 }
 
+// DE-31: when a restatement of one of quarter t's statements became known: the next
+// 10-K's filing, or the backfill.
+Date Universe::next_restatement(const Company& c, std::size_t t) {
+  std::size_t next = year_last(c, t) + 1;
+  while (next < c.quarters.size() && !c.quarters[next].year_end) {
+    ++next;
+  }
+  if (de31_.chance(0.6) && next < c.quarters.size() && c.source[next] == KnowledgeSource::kFiled) {
+    return c.filed[next];
+  }
+  return backfill_day();
+}
+
+// DE-31: a restatement the vendor stored for one period and none beside it, as one
+// that keeps only the latest figures of the periods a filing repeats does
+// (hn_sparse_restatement): a business sold, its revenue and costs taken out of a
+// quarter's or a year's income statement and its profit moved to discontinued
+// operations; or restricted cash counted in a cash flow's net change. The year no
+// longer sums its quarters, nor the cash flow ties to the balance sheets.
+void Universe::sparse_restatements() {
+  for (int done = 0, tries = 0; done < 6 && tries < 5000; ++tries) {
+    Company& c = companies_[static_cast<std::size_t>(
+        de31_.integer(0, static_cast<int>(companies_.size()) - 1))];
+    const auto n = static_cast<int>(c.quarters.size());
+    if (n < 24 || c.kind != Kind::kIndustrial) {
+      continue;
+    }
+    const bool annual = done % 2 == 0;
+    auto t = static_cast<std::size_t>(de31_.integer(8, n - 8));
+    t = annual ? year_last(c, t) : t;
+    if ((annual && !c.quarters[t].year_end) || c.source[t] != KnowledgeSource::kFiled ||
+        !reserve(c, t, t)) {
+      continue;
+    }
+    const Statement s = done < 4 ? kInc : kCfs;
+    Row row = make_row(c, s, annual ? PeriodType::kAnnual : PeriodType::kQuarter, t, 2,
+                       next_restatement(c, t), KnowledgeSource::kObserved, std::nullopt);
+    Values& v = row.values;
+    const auto r = [&c](double x) { return std::round(x / c.unit) * c.unit + 0.0; };
+    if (s == kInc) {
+      const double kept = 1.0 - de31_.uniform(0.08, 0.6);
+      const double profit = (v[kIncomeBeforeTax] - v[kIncomeTax]) * (1.0 - kept);
+      for (const Item item : {kRevenue, kCostOfRevenue, kResearch, kSga, kOperatingExpenses,
+                              kInterestExpense, kIncomeBeforeTax, kIncomeTax}) {
+        v.at(item) = r(v.at(item) * kept);
+      }
+      v[kGrossProfit] = v[kRevenue] - v[kCostOfRevenue];
+      v[kOperatingIncome] = v[kGrossProfit] - v[kOperatingExpenses];
+      v[kEbit] = v[kIncomeBeforeTax] + v[kInterestExpense];
+      v[kDiscontinued] = r((std::isnan(v[kDiscontinued]) ? 0.0 : v[kDiscontinued]) + profit);
+    } else {
+      const double cash = std::abs(c.values[t][kCash]);
+      const double moved = r(cash * de31_.uniform(0.15, 0.6) * (de31_.chance(0.5) ? 1.0 : -1.0));
+      v[kOperatingCash] += moved;
+      v[kNetChangeInCash] += moved;
+    }
+    c.rows.push_back(row);
+    Label label{c.id,
+                c.quarters[year_first(c, t)].end,
+                c.quarters[year_last(c, t)].end,
+                "hn_sparse_restatement",
+                "",
+                "DQ9"};
+    label.statement = s;
+    labels_.push_back(label);
+    ++done;
+  }
+}
+
+// DE-31: a new version stored wrong beside periods never restated: every amount of
+// the wrong sign, two amounts in each other's place, a total alone changed, or
+// another company's row.
+void Universe::wrong_restatements() {
+  static constexpr std::array<const char*, 4> kKinds{"restatement_negated", "restatement_swapped",
+                                                     "restatement_total", "restatement_other_row"};
+  for (int done = 0, tries = 0; done < 8 && tries < 5000; ++tries) {
+    Company& c = companies_[static_cast<std::size_t>(
+        de31_.integer(0, static_cast<int>(companies_.size()) - 1))];
+    const auto n = static_cast<int>(c.quarters.size());
+    if (n < 24 || c.kind != Kind::kIndustrial) {
+      continue;
+    }
+    const auto t = static_cast<std::size_t>(de31_.integer(8, n - 8));
+    const std::array<Statement, 3> statements{kInc, kBal, kCfs};
+    const Statement s = statements.at(static_cast<std::size_t>(de31_.integer(0, 2)));
+    const Company& other = companies_[static_cast<std::size_t>(
+        de31_.integer(0, static_cast<int>(companies_.size()) - 1))];
+    const std::size_t kind = static_cast<std::size_t>(done) % kKinds.size();
+    if (kind == 3 && (other.kind != Kind::kIndustrial || other.quarters.size() <= t ||
+                      std::abs(std::log(other.values[t][kAssets] / c.values[t][kAssets])) < 1.0)) {
+      continue;
+    }
+    Row row = make_row(c, s, PeriodType::kQuarter, t, 2, next_restatement(c, t),
+                       KnowledgeSource::kObserved, std::nullopt);
+    Values& v = row.values;
+    // The two amounts to swap, and the total to change, of each statement.
+    const std::map<Statement, std::array<Item, 3>> places{
+        {kInc, {kRevenue, kOperatingIncome, kGrossProfit}},
+        {kBal, {kLiabilities, kEquity, kAssets}},
+        {kCfs, {kOperatingCash, kInvestingCash, kNetChangeInCash}}};
+    const auto [one, two, total] = places.at(s);
+    if (kind == 1 && std::abs(std::asinh(v.at(one) / 1e6) - std::asinh(v.at(two) / 1e6)) < 1.0) {
+      continue;
+    }
+    if (!reserve(c, t, t)) {
+      continue;
+    }
+    for (std::size_t item = 0; item < kItemCount; ++item) {
+      if (info(item).statement == s && is_money(item) && kind == 0) {
+        v.at(item) = 0.0 - v.at(item);
+      } else if (info(item).statement == s && is_money(item) && kind == 3) {
+        v.at(item) = other.values[t].at(item);
+      }
+    }
+    if (kind == 1) {
+      std::swap(v.at(one), v.at(two));
+    } else if (kind == 2) {
+      v.at(total) *= de31_.uniform(1.3, 2.5);
+    }
+    c.rows.push_back(row);
+    // The amounts may be off their own lines too.
+    label_row(c, row, kKinds.at(kind), kind == 0 ? "DQ932" : "DQ932|DQ911|DQ915");
+    ++done;
+  }
+}
+
 // DE-34: holes in the periods, and what looks like one (DQ941, DQ952). Placed last,
 // on spans no other fault or event has taken.
 void Universe::period_gaps() {
@@ -2903,6 +3035,73 @@ std::map<std::tuple<Statement, PeriodType, std::size_t>, const Row*> rows_in_for
   return in_force;
 }
 
+// Whether a tie that fails on the rows in force held among the same periods' rows as
+// known on an earlier day (DE-31): the vendor restated some of them and not the
+// others, and DQ904 does not report it.
+template <typename Breaks>
+bool tied_before(const Company& c, const std::vector<const Row*>& in_force, Breaks breaks) {
+  const Row& front = *in_force.front();
+  if (std::all_of(in_force.begin(), in_force.end(), [&](const Row* row) {
+        return row->version == 1 ? front.version == 1
+                                 : front.version > 1 && row->known_from == front.known_from;
+      })) {
+    return false;
+  }
+  std::vector<std::vector<const Row*>> versions;
+  std::vector<Date> days;
+  Date newest = front.known_from;
+  for (const Row* like : in_force) {
+    newest = std::max(newest, like->known_from);
+    versions.emplace_back();
+    for (const Row& row : c.rows) {
+      if (!row.removed && row.statement == like->statement && row.type == like->type &&
+          row.quarter == like->quarter) {
+        versions.back().push_back(&row);
+        days.push_back(row.known_from);
+      }
+    }
+  }
+  return std::any_of(days.begin(), days.end(), [&](Date day) {
+    std::vector<const Row*> then;
+    for (const std::vector<const Row*>& rows : versions) {
+      const Row* found = nullptr;
+      for (const Row* row : rows) {
+        if (row->known_from <= day && (found == nullptr || row->version > found->version)) {
+          found = row;
+        }
+      }
+      if (found == nullptr) {
+        return false;
+      }
+      then.push_back(found);
+    }
+    return day <= newest && then != in_force && !breaks(then);
+  });
+}
+
+// Whether two balance sheets and the later one's cash flow break the cash tie; and
+// whether four quarters and their year, in that order, break an item's sum. NULLs do
+// not (`missing` says what they are).
+bool breaks_cash_tie(const Company& c, const std::vector<const Row*>& rows, bool missing) {
+  const double a = rows[0]->values[kCash];
+  const double b = rows[1]->values[kCash];
+  const double gap = (b - a) - rows[2]->values[kNetChangeInCash];
+  const double share = c.quarters[rows[1]->quarter].end >= restricted_cash_rule() ? 0.10 : 0.02;
+  return std::isnan(gap)
+             ? missing
+             : std::abs(gap) > std::max(share * std::max(std::abs(a), std::abs(b)), 1e6);
+}
+
+bool breaks_sum(const std::vector<const Row*>& rows, std::size_t item, bool missing) {
+  double gap = -rows.back()->values.at(item);
+  double scale = std::abs(gap);
+  for (std::size_t k = 0; k + 1 < rows.size(); ++k) {
+    gap += rows[k]->values.at(item);
+    scale = std::max(scale, std::abs(rows[k]->values.at(item)));
+  }
+  return std::isnan(gap) ? missing : std::abs(gap) > std::max(0.005 * scale, 1e6);
+}
+
 // The ties DQ904 judges that fail on a company's rows in force, as the rows of
 // each: two balance sheets and a cash flow, or a year's quarters and the year.
 std::vector<std::vector<const Row*>> broken_ties(const Company& c) {
@@ -2925,13 +3124,10 @@ std::vector<std::vector<const Row*>> broken_ties(const Company& c) {
       if (before != nullptr && flow != nullptr) {
         const Date end = c.quarters[q].end;
         const int spacing = end.days() - c.quarters[before->quarter].end.days();
-        const double a = before->values[kCash];
-        const double b = sheet->values[kCash];
-        const double gap = (b - a) - flow->values[kNetChangeInCash];
-        const double share = end >= restricted_cash_rule() ? 0.10 : 0.02;
-        if (spacing >= low && spacing <= high &&
-            std::abs(gap) > std::max(share * std::max(std::abs(a), std::abs(b)), 1e6)) {
-          broken.push_back({before, sheet, flow});
+        const std::vector<const Row*> tie{before, sheet, flow};
+        if (spacing >= low && spacing <= high && breaks_cash_tie(c, tie, false) &&
+            !tied_before(c, tie, [&](const auto& t) { return breaks_cash_tie(c, t, true); })) {
+          broken.push_back(tie);
         }
       }
       before = sheet;
@@ -2954,16 +3150,10 @@ std::vector<std::vector<const Row*>> broken_ties(const Company& c) {
         if (info(item).statement != s || info(item).item_class != ItemClass::kFlow) {
           continue;
         }
-        double sum = 0.0;
-        double scale = std::abs(annual.front()->values.at(item));
-        for (const Row* quarter : quarters) {
-          sum += quarter->values.at(item);
-          scale = std::max(scale, std::abs(quarter->values.at(item)));
-        }
-        const double gap = sum - annual.front()->values.at(item);
-        if (!std::isnan(gap) && std::abs(gap) > std::max(0.005 * scale, 1e6)) {
-          std::vector<const Row*> involved = quarters;
-          involved.push_back(annual.front());
+        std::vector<const Row*> involved = quarters;
+        involved.push_back(annual.front());
+        if (breaks_sum(involved, item, false) &&
+            !tied_before(c, involved, [&](const auto& t) { return breaks_sum(t, item, true); })) {
           broken.push_back(std::move(involved));
           break;
         }
@@ -3045,9 +3235,6 @@ void Universe::faults() {
   delinquent_filer();
   mislabelled_quarters();
   partial_cumulative();
-  mark_impossible();
-  mark_identities();
-  mark_ties();
 }
 
 // Labels that cover a whole series, or a span of one.
@@ -3125,6 +3312,11 @@ void Universe::build() {
   share_changes();
   missing_splits();
   uneven_lags();
+  sparse_restatements();
+  wrong_restatements();
+  mark_impossible();
+  mark_identities();
+  mark_ties();
 }
 
 // ---------------------------------------------------------------------------
@@ -3295,7 +3487,7 @@ struct Cover {
   Date first;
   Date last;
   bool fault = false;
-  bool hole = false;  // periods missing: no tie across them holds
+  bool hole = false;  // periods missing, or one restated alone: no tie across them holds
   std::string kind;
   std::string statement;
   std::string type;
@@ -3321,8 +3513,8 @@ std::vector<Cover> read_covers(const std::filesystem::path& path) {
     c.first = dorq::parse_date(row.at(col("first"))).value_or(Date{});
     c.last = dorq::parse_date(row.at(col("last"))).value_or(Date{});
     c.fault = !row.at(col("expect")).empty();
-    c.hole = row.at(col("codes")) == "DQ941";
     c.kind = row.at(col("kind"));
+    c.hole = row.at(col("codes")) == "DQ941" || c.kind == "hn_sparse_restatement";
     c.statement = row.at(col("statement"));
     c.type = row.at(col("period_type"));
     c.version = row.at(col("version_no"));

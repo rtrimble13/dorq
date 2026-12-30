@@ -756,6 +756,32 @@ struct IdentityReports {
   std::array<std::vector<std::size_t>, 2> broken;
 };
 
+// The line a row's neighbours are read from (DE-31): the periods in force, and for
+// a version since superseded, the periods as last known while it was in force, so
+// that its neighbours are of its own vintage.
+// Each day's view is built once, in `views`.
+std::vector<std::size_t> line_with(const Series& s, const std::vector<Judged>& judged,
+                                   std::map<Date, std::vector<std::size_t>>& views,
+                                   const std::vector<std::size_t>& in_force, std::size_t i) {
+  const StatementRows& st = s.statements;
+  if (i + 1 == versions_of(s, i).second) {
+    return in_force;
+  }
+  const Date day = last_in_force(st, i, st.known_from[i + 1]);
+  const auto [view, added] = views.try_emplace(day);
+  if (added) {
+    view->second = known_at(s, day);
+  }
+  std::vector<std::size_t> line;
+  for (const std::size_t r : view->second) {
+    if (st.statement[r] == st.statement[i] && st.period_type[r] == st.period_type[i] &&
+        judged[r].complete) {
+      line.push_back(r);
+    }
+  }
+  return line;
+}
+
 IdentityReports judge_identity(const CheckInfo& info, const SeriesContext& context,
                                const Terms& terms, std::size_t identity) {
   IdentityReports out;
@@ -774,10 +800,11 @@ IdentityReports judge_identity(const CheckInfo& info, const SeriesContext& conte
     }
   }
   std::vector<std::optional<GapEvidence>> evidence(st.size());
+  std::map<Date, std::vector<std::size_t>> views;
   for (std::size_t i = 0; i < st.size(); ++i) {
     if (judged[i].broken()) {
       const auto& line = lines.at(st.period_type[i] == PeriodType::kAnnual ? 1 : 0);
-      evidence[i] = gather(s, terms, judged, line, i, settings);
+      evidence[i] = gather(s, terms, judged, line_with(s, judged, views, line, i), i, settings);
     }
   }
   for (std::size_t i = 0; i < st.size(); ++i) {
@@ -1104,6 +1131,52 @@ void fold_identities(const CheckInfo& info, const SeriesContext& context,
 // ---------------------------------------------------------------------------
 // DQ904: the ties across periods
 
+// Whether a tie that fails on the rows in force held among them as known on an
+// earlier day (DE-31). A vendor restates a period and leaves its neighbours, a year
+// and not its quarters: rows of different vintages need not tie, and each vintage
+// did. Only where the rows mix vintages: some restated and not others, or restated
+// on different days. `breaks` judges the same periods' rows of one day's view.
+template <std::size_t N, typename Breaks>
+bool held_in_one_vintage(const Series& s, const std::array<std::size_t, N>& rows, Breaks breaks) {
+  const StatementRows& st = s.statements;
+  std::array<std::pair<std::size_t, std::size_t>, N> versions;
+  std::vector<std::optional<Date>> restated;  // the day, or none for a first version
+  Date newest = st.known_from[rows.front()];
+  for (std::size_t k = 0; k < N; ++k) {
+    versions.at(k) = versions_of(s, rows.at(k));
+    const Date known = st.known_from[rows.at(k)];
+    newest = std::max(newest, known);
+    restated.push_back(rows.at(k) == versions.at(k).first ? std::nullopt : std::optional{known});
+  }
+  if (std::all_of(restated.begin(), restated.end(),
+                  [&](const std::optional<Date>& d) { return d == restated.front(); })) {
+    return false;
+  }
+  std::vector<Date> days;
+  for (const auto& [first, last] : versions) {
+    for (std::size_t r = first; r < last; ++r) {
+      if (st.known_from[r] <= newest) {
+        days.push_back(st.known_from[r]);
+      }
+    }
+  }
+  std::sort(days.begin(), days.end());
+  days.erase(std::unique(days.begin(), days.end()), days.end());
+  for (const Date day : days) {
+    std::array<std::size_t, N> then{};
+    bool complete = true;
+    for (std::size_t k = 0; k < N && complete; ++k) {
+      const std::optional<std::size_t> r = version_on(st, versions.at(k), day);
+      complete = r.has_value();
+      then.at(k) = r.value_or(0);
+    }
+    if (complete && then != rows && !breaks(then)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The rows in force of one statement's item, by period type: (row) sorted by date.
 std::array<std::vector<std::size_t>, 2> in_force_with(const SeriesContext& context,
                                                       const std::vector<double>& column) {
@@ -1150,6 +1223,26 @@ double flow_scale(const SeriesContext& context, std::size_t row, double change) 
   return scale;
 }
 
+// The tie of two balance sheets and the later one's cash flow.
+CashTie cash_tie(const SeriesContext& context, const std::array<std::size_t, 3>& rows,
+                 const std::vector<double>& cash, const std::vector<double>& change) {
+  const Series& s = context.series;
+  const StatementSettings& settings = *context.statement_settings;
+  const auto [a, b, f] = rows;
+  CashTie tie{a, b, f};
+  tie.gap = (cash[b] - cash[a]) - change[f];
+  const double share = s.date[b] >= settings.restricted_cash_from
+                           ? std::max(settings.restricted_cash_share, settings.cash_tie_share)
+                           : settings.cash_tie_share;
+  // A reconciling difference (restricted cash, an exchange rate, a held-for-sale
+  // reclassification) scales with what flows through cash, not only with what
+  // is held (DE-11).
+  tie.scale = std::max({std::fabs(cash[a]), std::fabs(cash[b]), flow_scale(context, f, change[f])});
+  tie.tolerance = std::max(share * tie.scale, settings.tie_floor);
+  tie.broken = std::fabs(tie.gap) > tie.tolerance;
+  return tie;
+}
+
 std::vector<CashTie> cash_ties(const SeriesContext& context, const std::vector<std::size_t>& sheets,
                                const std::vector<std::size_t>& flows,
                                const std::vector<double>& cash, const std::vector<double>& change,
@@ -1171,18 +1264,12 @@ std::vector<CashTie> cash_ties(const SeriesContext& context, const std::vector<s
     if (spacing < low || spacing > high || f == flow_on.end()) {
       continue;
     }
-    CashTie tie{a, b, f->second};
-    tie.gap = (cash[b] - cash[a]) - change[f->second];
-    const double share = s.date[b] >= settings.restricted_cash_from
-                             ? std::max(settings.restricted_cash_share, settings.cash_tie_share)
-                             : settings.cash_tie_share;
-    // A reconciling difference (restricted cash, an exchange rate, a held-for-sale
-    // reclassification) scales with what flows through cash, not only with what
-    // is held (DE-11).
-    tie.scale = std::max({std::fabs(cash[a]), std::fabs(cash[b]),
-                          flow_scale(context, f->second, change[f->second])});
-    tie.tolerance = std::max(share * tie.scale, settings.tie_floor);
-    tie.broken = std::fabs(tie.gap) > tie.tolerance;
+    const std::array<std::size_t, 3> rows{a, b, f->second};
+    CashTie tie = cash_tie(context, rows, cash, change);
+    tie.broken = tie.broken && !held_in_one_vintage(s, rows, [&](const auto& then) {
+                   const CashTie t = cash_tie(context, then, cash, change);
+                   return t.broken || std::isnan(t.gap);
+                 });
     ties.push_back(tie);
   }
   return ties;
@@ -1508,6 +1595,19 @@ struct SumYear {
 using YearRows =
     std::map<std::int32_t, std::pair<std::vector<std::size_t>, std::vector<std::size_t>>>;
 
+// A flow statement's quarters and years in force, by fiscal year.
+YearRows year_rows(const SeriesContext& context, Statement statement) {
+  const StatementRows& st = context.series.statements;
+  YearRows years;
+  for (const std::size_t r : context.statements->in_force) {
+    if (st.statement[r] == statement && st.fiscal_year[r] > 0) {
+      auto& [quarters, annual] = years[st.fiscal_year[r]];
+      (st.period_type[r] == PeriodType::kQuarter ? quarters : annual).push_back(r);
+    }
+  }
+  return years;
+}
+
 // The years with exactly four quarters and one year in force, the quarters within
 // the year, each with the flow items that break its sum.
 std::vector<SumYear> sum_years(
@@ -1529,7 +1629,16 @@ std::vector<SumYear> sum_years(
     y.q = {quarters[0], quarters[1], quarters[2], quarters[3]};
     y.annual = annual.front();
     for (const auto& [item, column] : flows) {
-      if (std::optional<SumGap> g = quarter_gap(*column, y.q, y.annual, settings)) {
+      std::optional<SumGap> g = quarter_gap(*column, y.q, y.annual, settings);
+      if (!g) {
+        continue;
+      }
+      const std::array<std::size_t, 5> five{y.q[0], y.q[1], y.q[2], y.q[3], y.annual};
+      if (!held_in_one_vintage(s, five, [&](const auto& then) {
+            return std::any_of(then.begin(), then.end(),
+                               [&](std::size_t r) { return std::isnan((*column)[r]); }) ||
+                   quarter_gap(*column, {then[0], then[1], then[2], then[3]}, then[4], settings);
+          })) {
         g->item = item;
         y.gaps.push_back(*g);
       }
@@ -1577,19 +1686,10 @@ void report_chronic_sums(const CheckInfo& info, const SeriesContext& context, St
 void judge_quarter_sums(const CheckInfo& info, const SeriesContext& context,
                         std::vector<Violation>& out) {
   const Series& s = context.series;
-  const StatementRows& st = s.statements;
   const StatementSettings& settings = *context.statement_settings;
   for (const Statement statement : {Statement::kIncome, Statement::kCashFlow}) {
     const auto flows = flows_of(context, statement);
-    // By fiscal year: its quarters and years in force.
-    YearRows years;
-    for (const std::size_t r : context.statements->in_force) {
-      if (st.statement[r] == statement && st.fiscal_year[r] > 0) {
-        auto& [quarters, annual] = years[st.fiscal_year[r]];
-        (st.period_type[r] == PeriodType::kQuarter ? quarters : annual).push_back(r);
-      }
-    }
-    const std::vector<SumYear> judged = sum_years(context, flows, years);
+    const std::vector<SumYear> judged = sum_years(context, flows, year_rows(context, statement));
     std::vector<bool> broken;
     std::vector<double> shares;
     for (const SumYear& y : judged) {
@@ -1703,27 +1803,9 @@ std::vector<BreakCount> count_breaks(const SeriesContext& context) {
     BreakCount count{"quarter_sum"};
     for (const Statement statement : {Statement::kIncome, Statement::kCashFlow}) {
       const auto flows = flows_of(context, statement);
-      std::map<std::int32_t, std::pair<std::vector<std::size_t>, std::vector<std::size_t>>> years;
-      for (const std::size_t r : context.statements->in_force) {
-        if (st.statement[r] == statement && st.fiscal_year[r] > 0) {
-          auto& [quarters, annual] = years[st.fiscal_year[r]];
-          (st.period_type[r] == PeriodType::kQuarter ? quarters : annual).push_back(r);
-        }
-      }
-      for (const auto& [fiscal_year, rows] : years) {
-        const auto& [quarters, annual] = rows;
-        if (quarters.size() != 4 || annual.size() != 1 ||
-            s.date[quarters.front()].days() <= s.date[annual.front()].days() - 380 ||
-            s.date[annual.front()] < s.date[quarters.back()]) {
-          continue;
-        }
-        const std::array<std::size_t, 4> q{quarters[0], quarters[1], quarters[2], quarters[3]};
-        bool broken = false;
-        for (const auto& [item, column] : flows) {
-          broken = broken || quarter_gap(*column, q, annual.front(), *settings).has_value();
-        }
+      for (const SumYear& y : sum_years(context, flows, year_rows(context, statement))) {
         ++count.periods;
-        count.breaks += static_cast<std::size_t>(broken);
+        count.breaks += static_cast<std::size_t>(!y.gaps.empty());
       }
     }
     counts.push_back(std::move(count));

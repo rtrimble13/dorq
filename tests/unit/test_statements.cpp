@@ -276,6 +276,34 @@ TEST_CASE("statements: the views, in force and as first reported") {
         std::vector<std::size_t>{1});
 }
 
+TEST_CASE("DE-31: the periods as known at a date, one vintage of the series") {
+  const std::string text =
+      "security_id,statement,period_type,fiscal_date,version_no,known_from,known_to\n"
+      "1,income,quarter,2024-03-31,1,2024-05-02,2025-03-01\n"
+      "1,income,quarter,2024-03-31,2,2025-03-01,2026-10-25\n"
+      "1,income,quarter,2024-03-31,3,2026-10-25,\n"
+      "1,balance_sheet,quarter,2024-03-31,1,2024-05-02,\n"
+      "1,income,quarter,2024-06-30,1,2024-08-01,\n";
+  const auto out = read(text);
+  REQUIRE(out.size() == 1);
+  const Series& s = out[0];
+  using Rows = std::vector<std::size_t>;
+  CHECK(dorq::known_at(s, day("2024-05-01")).empty());
+  CHECK(dorq::known_at(s, day("2024-05-02")) == Rows{0, 3});
+  CHECK(dorq::known_at(s, day("2025-02-28")) == Rows{0, 3, 4});
+  CHECK(dorq::known_at(s, day("2025-03-01")) == Rows{1, 3, 4});
+  CHECK(dorq::known_at(s, day("2026-12-01")) == Rows{2, 3, 4});
+
+  CHECK(dorq::versions_of(s, 1) == std::pair<std::size_t, std::size_t>{0, 3});
+  CHECK(dorq::versions_of(s, 4) == std::pair<std::size_t, std::size_t>{4, 5});
+  CHECK(dorq::version_on(s.statements, {0, 3}, day("2025-06-30")) == 1);
+  CHECK_FALSE(dorq::version_on(s.statements, {0, 3}, day("2024-01-01")).has_value());
+  // The day before its known_to, or before the next version's day, never before its own.
+  CHECK(dorq::last_in_force(s.statements, 0, std::nullopt) == day("2025-02-28"));
+  CHECK(dorq::last_in_force(s.statements, 2, day("2027-01-01")) == day("2026-12-31"));
+  CHECK(dorq::last_in_force(s.statements, 2, day("2026-10-25")) == day("2026-10-25"));
+}
+
 TEST_CASE("statements: --items, and DQ109 for rows it cannot use") {
   dorq::Context context;
   std::istringstream in(

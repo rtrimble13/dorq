@@ -481,6 +481,64 @@ TEST_CASE("DQ904: the cash tie, restricted cash, and a year's quarters against t
   CHECK(count_matching(none.out, "DQ904") == 0);
 }
 
+TEST_CASE("DE-31: DQ904 reports no tie that one vintage of its rows kept") {
+  const TempDir dir;
+  // A row of one version, known over [from, to).
+  const auto version = [](const std::string& id, const std::string& key, const std::string& dates,
+                          const std::string& items) {
+    return id + "," + key + "," + dates + ",,," + items + "\n";
+  };
+  const auto year = [&](const std::string& id, const std::string& first_year,
+                        const std::string& second_year, const std::string& quarters_to) {
+    std::string text;
+    for (const char* q : {"2010-03-31", "2010-06-30", "2010-09-30", "2010-12-31"}) {
+      const std::string key = std::string{"income,quarter,"} + q + ",2010,,";
+      text += version(id, key + "1", "2011-02-20," + quarters_to, ",,1000000000,500000000");
+      if (!quarters_to.empty()) {
+        text += version(id, key + "2", quarters_to + ",", ",,800000000,500000000");
+      }
+    }
+    text += version(id, "income,annual,2010-12-31,2010,,1", "2011-02-20,2012-02-20",
+                    ",," + first_year + ",2000000000");
+    text += version(id, "income,annual,2010-12-31,2010,,2", "2012-02-20,",
+                    ",," + second_year + ",2000000000");
+    return text;
+  };
+  std::string text = kTieHeader;
+  // The year restated a year later without a business sold, and not its quarters.
+  text += year("ALONE", "4000000000", "3200000000", "");
+  // The same year, never the sum of its quarters: 4.0bn against 5.5bn, then 5.2bn.
+  text += year("NEVER", "5500000000", "5200000000", "");
+  // The quarters and the year restated together, and the year now wrong.
+  text += year("BOTH", "4000000000", "4600000000", "2012-02-20");
+  // A cash flow restated to count restricted cash, and not the balance sheets.
+  for (const std::string id : {"CASHV", "CASHB"}) {
+    text += version(id, "balance_sheet,quarter,2010-03-31,2010,,1", "2010-05-10,", "500000000,,,");
+    text += version(id, "balance_sheet,quarter,2010-06-30,2010,,1", "2010-08-10,", "600000000,,,");
+    text += version(id, "cash_flow,quarter,2010-06-30,2010,,1", "2010-08-10,2011-08-10",
+                    id == "CASHV" ? ",100000000,," : ",300000000,,");
+    text += version(id, "cash_flow,quarter,2010-06-30,2010,,2", "2011-08-10,", ",350000000,,");
+  }
+  write_file(dir.path() / "s.csv", text);
+  write_file(dir.path() / "items.csv", kTieItems);
+  write_file(dir.path() / "st.toml", kTieConfig);
+  const std::string file = (dir.path() / "s.csv").string();
+  const std::string items = (dir.path() / "items.csv").string();
+  const std::string config = (dir.path() / "st.toml").string();
+  const Result r =
+      run_in(dir.path(), {"--config", config.c_str(), "--items", items.c_str(), "--select", "DQ904",
+                          "--show-info", "--format", "jsonl", "--exit-zero", file.c_str()});
+  INFO(r.err);
+  REQUIRE(r.status == 0);
+  const std::vector<std::string> expected{
+      R"(BOTH {"statement":"income","period_type":"annual","fiscal_date":"2010-12-31","version_no":2,"tie":"quarter_sum"})",
+      R"(CASHB {"statement":"cash_flow",)" + quarter_key() +
+          R"("fiscal_date":"2010-06-30","version_no":2,"tie":"cash"})",
+      R"(NEVER {"statement":"income","period_type":"annual","fiscal_date":"2010-12-31","version_no":2,"tie":"quarter_sum"})",
+  };
+  CHECK(reports_of(r.out, "DQ904") == expected);
+}
+
 TEST_CASE("statements: explained_by, cash_tie and restricted cash parse and round-trip") {
   const dorq::Config config = dorq::parse_config(R"(
 [statements]

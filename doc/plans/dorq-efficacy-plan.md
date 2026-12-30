@@ -6,7 +6,7 @@
   audit is under way: the first cycle led to DQ403's rework for thin names (0.24.0,
   [#78](https://github.com/rtrimble13/dorq/pull/78)). DE-17
   ([#66](https://github.com/rtrimble13/dorq/issues/66)) stays open until the audit
-  measures it. Phase 3 is under way (DE-34 and DE-33 built). Tracked in
+  measures it. Phase 3 is under way (DE-34 merged, DE-33 and DE-31 built). Tracked in
   [#40](https://github.com/rtrimble13/dorq/issues/40). The caller's side, in `rtrimble13/fafnir`, is
   `doc/plans/dorq-efficacy.md` there, tracked in fafnir#267.
 - Builds on: the [development plan](dorq-development-plan.md) and the
@@ -169,9 +169,9 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | 2 Recall | [DE-21](https://github.com/rtrimble13/dorq/issues/47) | Cross-sectional evidence in both directions: (a) a latent "load failed on date d for group g" from every series' own miss probability, thin ones included, with group keys configurable from `--meta` (`[coverage] cohort_by`), feeding each member's DQ301 posterior both ways; (b) DQ601 takes provisional moves; (c) the sibling term enters the posterior before severity | L | merged: [#69](https://github.com/rtrimble13/dorq/pull/69), released in 0.22.0 (§4.1) |
 | | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | merged: [#68](https://github.com/rtrimble13/dorq/pull/68), released in 0.19.0 (§4.1) |
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | merged: [#70](https://github.com/rtrimble13/dorq/pull/70), released in 0.21.0 (§4.1) |
-| 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
+| 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | 🔄 |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
-| | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | 🔄 |
+| | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | 🔄 PR #83 |
 | | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | ✅ PR #82 |
 | | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | ⬜ |
 
@@ -471,6 +471,31 @@ is re-measured. The next phase starts from that evidence, not from this table.
     Recall is held: 192 of 192, 96 of 96 and 144 of 144 faults, by both.
   - **Effect on the audit: not yet measured.** On 0.18.0 the caller judged DQ921 right
     0.41 of the time and DQ922 0.36.
+- **2026-12-30.** DE-31 is implemented on `claude/de-31-vintages`, for 0.27.0, on top of
+  DE-33.
+  - `known_at` in `src/statements/views.cpp` is the view as known at a date.
+  - DQ932 judges the new version beside the periods as known on its own day. The old
+    one it judges beside those of its own day and of its last day in force, the nearer:
+    on its own day a first version has no later periods, and the old version's side of
+    the evidence would be lost.
+  - The view alone does not mend an ordinary restatement beside periods never restated,
+    since those periods stay as they were. What does is judging it by a restatement's
+    own size. To keep the recall that costs, a row with no amount kept and most moved far
+    is a pattern of its own (`replaced`).
+  - DQ904 does not count a break between rows of different vintages that held in one of
+    them. DQ903 judges a superseded version beside the periods of its own vintage.
+  - dorq-synth: periods restated alone as hard negatives, and four kinds of wrong new
+    version beside periods never restated, on their own random stream.
+  - Synthetic effect (the new universes, seeds 1-24, at warn and above): DQ932's false
+    reports 0 against 0.26.0's 4, and DQ904's 1 against 146. DQ932 finds 307 of 336
+    faults, against 296.
+  - Its cost: a single new version stored wrong broke ties with its neighbours, and
+    DQ904 no longer says so. Of the 192 of the four new kinds, 165 have a report at warn
+    on their row, against 181; of 96 members of a load fault, 91 against 96 (DQ951
+    reports the fault itself). The issue asks for this trade: beside periods never
+    restated, a broken tie is what an ordinary restatement leaves too.
+  - **Effect on the audit: not yet measured.** On 0.18.0 the caller judged DQ932 right
+    0.20 of the time and DQ904 0.24.
 
 ## 5. Generality rules for this plan
 

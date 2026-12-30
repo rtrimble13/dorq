@@ -315,6 +315,34 @@ TEST_CASE("DQ932: a new version at x1000 is the new version's error, a corrected
   CHECK(reports(r.out, "DQ932", "REVISED", true).empty());
 }
 
+TEST_CASE("DE-31: DQ932 judges a restatement beside periods never restated by its own size") {
+  const TempDir dir;
+  const auto kept = [](double share) {
+    return [share](Values& v) {
+      v[0] = std::round(v[0] * share);
+      v[1] = std::round(v[1] * share);
+      v[2] = v[0] - v[1];
+    };
+  };
+  std::string csv;
+  Company sold;  // 2014 Q3 restated without a business sold, 45% of it, and no quarter beside it
+  sold.id = "SOLD";
+  sold.restated = {{18, "income", Date::from_ymd(2016, 3, 1), kept(0.55)}};
+  csv += company(sold);
+  Company wrong;  // the same quarter restated at twentyfold: no business's size
+  wrong.id = "WRONG";
+  wrong.restated = {{18, "income", Date::from_ymd(2016, 3, 1), kept(23.0)}};
+  csv += company(wrong);
+  const Result r = check(dir, csv);
+  INFO(r.err);
+  REQUIRE(r.status == 0);
+  CHECK(reports(r.out, "DQ932", "SOLD").empty());
+  const std::vector<std::string> w = reports(r.out, "DQ932", "WRONG");
+  REQUIRE(w.size() == 1);
+  CHECK(contains(w[0], R"("version_no":2)"));
+  CHECK(contains(w[0], R"("neighbours_restated":false)"));
+}
+
 TEST_CASE("DQ951: a backfill is one cohort at info; a night's load at x1000 one at warn") {
   const TempDir dir;
   std::string csv;

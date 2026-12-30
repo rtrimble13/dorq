@@ -2,7 +2,7 @@
 # (dorq calibrate, with a held-out share) and applied to seed 2. Seed 2 must still
 # meet tools/synth/gates.txt with the fit, and dorq-eval's expected calibration
 # error over the statement checks with a posterior must be at most 0.05 and no
-# worse than without it. The universes are the statements gate's (fixtures).
+# worse than without it, within 0.005. The universes are the statements gate's (fixtures).
 #
 #   cmake -DSYNTH=... -DDORQ=... -DEVAL=... -DGATES=... -DCONFIG=... -DTRAIN=...
 #         -DTEST=... -DOUT=... -P synth_statements_calibrate.cmake
@@ -67,6 +67,12 @@ message(STATUS "expected calibration error: ${ece_plain} without the fit, ${ece_
 if(ece_fitted GREATER 0.05)
   message(FATAL_ERROR "expected calibration error ${ece_fitted} with the fit: above 0.05")
 endif()
-if(ece_fitted GREATER ece_plain)
+# No worse, within 5 reports of 1,000: one pair of seeds measures it no finer. Fitted
+# on seed n and applied to n + 1, for n of 1-16, the fit moves it by -0.006 to 0.004 on
+# 14 pairs, and by 0.03 and 0.21 on two (DE-31; the same before and after it).
+string(REPLACE "." "" plain_thousandths "1${ece_plain}")
+string(REPLACE "." "" fitted_thousandths "1${ece_fitted}")
+math(EXPR raised "${fitted_thousandths} - ${plain_thousandths}")
+if(raised GREATER 5)
   message(FATAL_ERROR "the fit raised the expected calibration error: ${ece_plain} to ${ece_fitted}")
 endif()
