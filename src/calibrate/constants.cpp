@@ -355,7 +355,28 @@ std::string constants_summary(const ConstantsReport& r) {
   return out;
 }
 
-std::string constants_toml(const ConstantsReport& r) {
+namespace {
+
+std::string line_of(const ConstantMove& m) {
+  // A split ratio ("2:1") is no bare key.
+  const bool quoted = m.key.find(':') != std::string::npos;
+  return (quoted ? "\"" + m.key + "\"" : m.key) + " = " + format_number(m.after) + "\n";
+}
+
+}  // namespace
+
+std::string constant_lines(const ConstantsReport& r, const std::string& section,
+                           const std::string& except) {
+  std::string out;
+  for (const ConstantMove& m : r.moves) {
+    if (r.kept && m.section == section && m.key != except) {
+      out += line_of(m);
+    }
+  }
+  return out;
+}
+
+std::string constants_toml(const ConstantsReport& r, const std::string& without) {
   std::string out = "\n";
   std::istringstream lines(constants_summary(r));
   for (std::string line; std::getline(lines, line);) {
@@ -366,13 +387,14 @@ std::string constants_toml(const ConstantsReport& r) {
   }
   std::string open;
   for (const ConstantMove& m : r.moves) {
+    if (m.section == without) {
+      continue;
+    }
     if (m.section != open) {
       out += "\n[" + m.section + "]\n";
       open = m.section;
     }
-    // A split ratio ("2:1") is no bare key.
-    const bool quoted = m.key.find(':') != std::string::npos;
-    out += (quoted ? "\"" + m.key + "\"" : m.key) + " = " + format_number(m.after) + "\n";
+    out += line_of(m);
   }
   return out;
 }

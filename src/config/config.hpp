@@ -173,6 +173,26 @@ struct PricePriors {
   double dividend_slip = 0.5;
 };
 
+// [price.classes] (DE-32): what differs for one class of series. A class is a name of
+// four parts, "etf/3x/20+/liquid": the --meta asset type ("unknown" without one), the
+// size of its leverage (1x, 2x, 3x), its median price (<1, <5, <20, 20+) and its median
+// dollar volume (thin under 100,000, else liquid). `dorq calibrate` writes them. A value
+// not set is the global one.
+struct PriceClass {
+  std::optional<double> volatility;  // a day's, before the series' own returns
+  std::optional<double> jump_prob;
+  std::optional<double> jump_scale;
+  bool operator==(const PriceClass&) const = default;
+};
+using PriceClasses = std::map<std::string, PriceClass, std::less<>>;
+
+// The class of a series (features.hpp gives one its medians). `leverage` is --meta's, or
+// 1; a NaN dollar volume is not thin.
+[[nodiscard]] std::string price_class_name(std::string_view asset_type, double leverage,
+                                           double median_price, double median_dollar_volume);
+// Whether `name` is one price_class_name gives.
+[[nodiscard]] bool is_price_class_name(std::string_view name);
+
 // Settings for the price action checks (DQ2xx); doc/checks/DQ201.md explains the
 // model.
 struct PriceSettings {
@@ -228,6 +248,7 @@ struct PriceSettings {
   double source_era_bf = 10.0;
   PricePriors priors;
   PriceModels model;  // [price.model]: the constants of the models (DE-35)
+  PriceClasses classes;
   // [calibration] p_error_map (from `dorq calibrate`): a monotone map from the
   // model's p_error to a calibrated one, as (raw, calibrated) knots in rising
   // order, interpolated linearly. Empty: p_error as the model computes it.
@@ -263,6 +284,7 @@ struct PricePatch {
   std::optional<double> source_seam_bf;
   std::optional<double> source_era_bf;
   ConstantsPatch model;
+  PriceClasses classes;
   // [priors]
   std::optional<double> market_move;
   std::optional<double> bad_print;
@@ -281,6 +303,8 @@ struct PricePatch {
   std::optional<double> copied_bar;
   std::optional<double> dividend_slip;
 
+  // A jump_prob, jump_scale or class volatility set here also replaces the classes' own,
+  // and then the classes set here are added.
   void apply_to(PriceSettings& settings) const;
 };
 
@@ -562,6 +586,7 @@ struct Profile {
   std::vector<std::string> match_exchange;
   std::vector<std::string> match_peer_group;
   std::vector<std::string> match_sector;  // --meta's sector, matched ignoring case
+  std::vector<double> match_leverage;     // --meta's leverage, sign and all
   std::vector<std::string> select;        // added to the selection
   std::vector<std::string> ignore;        // added to the ignores
   IntegrityPatch integrity;
@@ -572,7 +597,7 @@ struct Profile {
   [[nodiscard]] bool matches(const Series& series, const SeriesMeta* meta = nullptr) const;
   [[nodiscard]] bool matches_on_meta() const noexcept {
     return !match_asset_type.empty() || match_nav_priced.has_value() || !match_exchange.empty() ||
-           !match_peer_group.empty() || !match_sector.empty();
+           !match_peer_group.empty() || !match_sector.empty() || !match_leverage.empty();
   }
 };
 
@@ -655,6 +680,14 @@ class ConfigError : public std::runtime_error {
 // selection, severity threshold, input interpretation, check settings, profiles.
 // Not the output format, thread count or exit-code policy.
 [[nodiscard]] std::string config_hash(const Config& config);
+
+// A profile's [profiles.NAME.match] table, as TOML, for a file `dorq calibrate` writes.
+[[nodiscard]] std::string profile_match_toml(const Profile& profile);
+// ... and its [profiles.NAME.priors] table.
+[[nodiscard]] std::string profile_priors_toml(const std::string& name, const PricePatch& patch);
+
+// A median price's place in [price.model] class_volatility.
+[[nodiscard]] std::size_t price_level(double median_price) noexcept;
 
 // The starter file `dorq config init` writes.
 [[nodiscard]] std::string starter_config();

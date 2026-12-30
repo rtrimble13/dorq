@@ -293,6 +293,40 @@ is reported as a DQ303. A fund's own rare gap is reported as DQ301 at warn on
 some seeds (seed 1's two sessions across 2024-12-24 among them), hence
 `hn_half_day max 1`.
 
+## Classes of series
+
+`dorq-synth classes` writes series of seven classes that move, and go wrong, unlike each
+other (plan item DE-32). It draws from its own random stream.
+
+```bash
+dorq-synth classes --seed 1 --out /tmp/cl   # bars.csv, meta.csv, labels.csv, labels.jsonl
+dorq calibrate /tmp/cl/bars.csv --meta /tmp/cl/meta.csv --labels /tmp/cl/labels.jsonl \
+     --config tools/synth/classes.toml --clean-unlabelled --holdout 0.4 --out /tmp/cl/fit.toml
+dorq-synth precision --labels labels.csv --results results.csv --recall 0.95
+```
+
+- The classes: large caps (`LRG`), small caps whose jumps are rare (`SML`), micro caps that
+  jump often and fade (`MIC`), index funds (`IDX`), 3x funds (`LEV`), -2x funds (`INV`) and
+  closed-end funds (`CEF`): 555 series, in `meta.csv` with their `asset_type` and `leverage`.
+- Half are listed in the last 15 to 80 sessions, where the class prior matters, and events
+  are likelier on the last bar.
+
+| Kind | Expect | What was done |
+|---|---|---|
+| `bad_print` | DQ201 | a bar at ×1.35-2.5 either way |
+| `unreported_split` | DQ203 or DQ601 | a split the file does not have |
+| `hn_jump` | - | a real jump, as large and as often as its class has them |
+
+`dorq-synth precision` ranks the results by `p_error`, info included, and prints the
+precision where the given share of the labelled faults has been found. It compares two fits
+whatever each reports at warn.
+
+`ctest -R synth.classes` runs the gate on seeds 1 and 2: the class fit explains the held-out
+labels better than one fit for all, its volatilities are nearer the held-out series' own,
+any `--threads` writes the same file, and over three universes neither fit has seen its
+precision at 95% recall is at most 0.01 below. One fit is a noisy measure of that; the
+mean over 40 is in [calibration.md](../../doc/calibration.md#classes-and-profiles).
+
 ## Statements
 
 `dorq-synth statements` writes a universe of financial statements, for the DQ9xx

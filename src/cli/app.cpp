@@ -111,6 +111,7 @@ struct CalibrateCommand {
   CheckOptions check;  // the input, config and context options check takes
   bool clean_unlabelled = false;
   bool no_grid = false;
+  bool no_classes = false;
   bool no_isotonic = false;
   double holdout = 0.0;
   std::vector<std::string> constants;  // the tables to fit; "all"
@@ -561,6 +562,7 @@ int run_calibrate(const CalibrateCommand& command, CLI::App& cmd, Io& io) {
   CalibrateOptions calibrate_options;
   calibrate_options.clean_unlabelled = command.clean_unlabelled;
   calibrate_options.grid = !command.no_grid;
+  calibrate_options.classes = !command.no_classes;
   calibrate_options.isotonic = !command.no_isotonic;
   calibrate_options.holdout = command.holdout;
   const unsigned hardware = std::max(1U, std::thread::hardware_concurrency());
@@ -623,11 +625,14 @@ int run_calibrate(const CalibrateCommand& command, CLI::App& cmd, Io& io) {
   } else {
     const CalibrationReport report =
         calibrate(series, labels, config, calendar, context, calibrate_options);
-    toml = priors_toml(report);
+    // The class fit writes [price.model] itself, thin_volatility with it (DE-32): the
+    // constants kept of that table go there.
+    toml = priors_toml(report, constant_lines(constants, "price.model", "thin_volatility"));
     summary = calibration_summary(report);
   }
   if (!command.constants.empty()) {
-    toml += constants_toml(constants);
+    const bool classes = !statements && !command.no_classes;
+    toml += constants_toml(constants, classes ? "price.model" : "");
     summary += constants_summary(constants);
   }
   if (command.out.empty()) {
@@ -776,7 +781,7 @@ void add_check_options(CLI::App& cmd, CheckOptions& o) {
                  "amount); enables DQ7xx and explains splits on file");
   cmd.add_option("--meta", o.meta,
                  "Series metadata (CSV: series, asset_type, nav_priced, tick_size, "
-                 "peer_group, exchange); profiles match on it");
+                 "peer_group, exchange, leverage); profiles match on it");
   cmd.add_option("--market", o.market,
                  "A market reference series (e.g. SPY); moves are judged net of it");
   cmd.add_option("--items", o.items,
@@ -840,6 +845,8 @@ int run(std::span<const char* const> args, Io& io) {
       ->delimiter(',');
   calibrate_cmd->add_flag("--clean-unlabelled", calibrate_command.clean_unlabelled,
                           "Count scored moves that match no label as market facts");
+  calibrate_cmd->add_flag("--no-classes", calibrate_command.no_classes,
+                          "Fit one global price model: no [price.classes], no profiles' priors");
   calibrate_cmd->add_flag("--no-grid", calibrate_command.no_grid,
                           "Keep jump_prob, jump_scale and ratio_tolerance as configured");
   calibrate_cmd->add_flag("--no-isotonic", calibrate_command.no_isotonic, "Write no p_error map");

@@ -11,7 +11,9 @@ There are two reasons to set one:
 - `dorq calibrate --constants` fitted it to labels, and found it better on series it
   did not see ([calibration.md](calibration.md#the-models-constants)). That is the
   usual way.
-- A class of series differs in a way you can name. A
+- A class of series differs in its volatility or its jumps: `dorq calibrate` fits those by
+  class ([configuration.md](configuration.md#classes-of-series)).
+- It differs in another way you can name. A
   [profile](configuration.md#profiles) can set any table here but
   `[coverage.cohort_model]`, which is about the whole input.
 

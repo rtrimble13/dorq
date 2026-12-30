@@ -190,6 +190,18 @@ foreach(seed 1 2)
       "${CMAKE_CURRENT_SOURCE_DIR}/synth_feeds_gate.cmake")
 endforeach()
 
+# The classes gate (DE-32): classes of series that move unlike each other, fitted by
+# class against one fit for all.
+foreach(seed 1 2)
+  add_test(
+    NAME synth.classes-seed-${seed}
+    COMMAND
+      "${CMAKE_COMMAND}" "-DSYNTH=$<TARGET_FILE:dorq-synth>" "-DDORQ=$<TARGET_FILE:dorq>"
+      "-DCONFIG=${PROJECT_SOURCE_DIR}/tools/synth/classes.toml"
+      "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/synth-classes-${seed}" "-DSEED=${seed}" -P
+      "${CMAKE_CURRENT_SOURCE_DIR}/synth_classes_gate.cmake")
+endforeach()
+
 # The statements gate (DR-0903): dorq-synth's statements universe on the same two
 # seeds. The same seed gives the same files; every identity holds on the rows with
 # no fault; dorq reads every row; and the scores meet tools/synth/gates.txt.

@@ -56,6 +56,7 @@ struct PriceModel {
   double start_weight = 10.0;
   // The class prior: a day's volatility at a median price under 1, under 5, under 20
   // and above, times thin_volatility where the median dollar volume is under 100,000.
+  static constexpr double kThinDollarVolume = 1e5;
   std::array<double, 4> class_volatility = {0.08, 0.045, 0.03, 0.02};
   double thin_volatility = 1.5;
   // Beta, with --market: a series' own regression on it, shrunk toward 1 by this many

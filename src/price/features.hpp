@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "config/config.hpp"
@@ -31,6 +33,8 @@ struct PriceFeatures {
   // scaled by sqrt(elapsed) and clipped (see stats::DiscountedNig).
   std::vector<stats::DiscountedNig> forward;
   std::vector<stats::DiscountedNig> backward;
+  std::string price_class;        // [price.classes]' name for it; empty on the value scale
+  double own_volatility = 0.0;    // the series' own robust daily volatility
   double class_volatility = 0.0;  // the class prior's daily volatility
   double prior_volatility = 0.0;  // the class prior combined with the series' own
   double median_price = 0.0;
@@ -49,8 +53,9 @@ struct PriceFeatures {
 };
 
 // The class prior on daily volatility, by price and dollar volume: penny stocks
-// move more than large caps, and thin names more than liquid ones. A fixed table
-// until `dorq calibrate` (M6) fits one; see doc/checks/DQ201.md.
+// move more than large caps, and thin names more than liquid ones. See
+// doc/checks/DQ201.md. compute_price_features multiplies it by the size of the series'
+// leverage, unless [price.classes] has a volatility for the class.
 [[nodiscard]] double class_volatility(double median_price, double median_dollar_volume,
                                       const PriceModel& model) noexcept;
 
@@ -63,6 +68,7 @@ struct PriceFeatures {
 // With `market`, returns are taken net of the market's move (see beta above).
 [[nodiscard]] PriceFeatures compute_price_features(const Series& series, const Calendar& calendar,
                                                    const PriceSettings& settings,
-                                                   const MarketSeries* market = nullptr);
+                                                   const MarketSeries* market = nullptr,
+                                                   const SeriesClass& cls = {});
 
 }  // namespace dorq

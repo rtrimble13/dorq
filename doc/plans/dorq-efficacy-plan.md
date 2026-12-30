@@ -6,7 +6,8 @@
   audit is under way: the first cycle led to DQ403's rework for thin names (0.24.0,
   [#78](https://github.com/rtrimble13/dorq/pull/78)). DE-17
   ([#66](https://github.com/rtrimble13/dorq/issues/66)) stays open until the audit
-  measures it. Phase 3 is under way (DE-34 and DE-33 merged; DE-31 and DE-35 built). Tracked in
+  measures it. Phase 3 is under way (DE-34 and DE-33 merged; DE-31, DE-35 and
+  DE-32 built). Tracked in
   [#40](https://github.com/rtrimble13/dorq/issues/40). The caller's side, in `rtrimble13/fafnir`, is
   `doc/plans/dorq-efficacy.md` there, tracked in fafnir#267.
 - Builds on: the [development plan](dorq-development-plan.md) and the
@@ -170,10 +171,10 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | | [DE-22](https://github.com/rtrimble13/dorq/issues/48) | Optional per-bar `source` and `known_from`/`loaded_on` columns: a source-seam evidence term on the scale, segment and bad-print hypotheses (as `precision_term`, model.cpp:1017); a load cohort for bars, as DQ951's | L | merged: [#68](https://github.com/rtrimble13/dorq/pull/68), released in 0.19.0 (§4.1) |
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | merged: [#70](https://github.com/rtrimble13/dorq/pull/70), released in 0.21.0 (§4.1) |
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | 🔄 PR #84 |
-| | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
+| | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | 🔄 |
 | | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | ✅ PR #83 |
 | | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | ✅ PR #82 |
-| | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | 🔄 |
+| | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | 🔄 PR #85 |
 
 Order: Phase 0 first. After each phase, the caller runs an audit cycle and the bar (§2)
 is re-measured. The next phase starts from that evidence, not from this table.
@@ -519,6 +520,27 @@ is re-measured. The next phase starts from that evidence, not from this table.
     0.061 for 0.27.0's fit and 0.048 unfitted.
   - A profile may set `[statements]`, all but its calibration maps.
   - **Effect on the audit: none expected** until a caller fits or sets one.
+
+- **2026-12-30.** DE-32 is implemented on `claude/de-32-price-classes`, for 0.29.0, on top
+  of DE-35.
+  - `--meta` takes an optional `leverage`. It multiplies the class prior on volatility,
+    sets where a beta starts from, and enters the class.
+  - `[price.classes]` holds a class's volatility and jumps: asset type, leverage, price
+    level, dollar volume. `dorq calibrate` fits them, the volatility table and each
+    profile's priors, all pooled toward the global fit, and drops what does worse held out.
+  - Without a `leverage` column or a class set, the output is that of 0.28.0, byte for
+    byte, `config_hash` included.
+  - Synthetic effect (`dorq-synth classes`, 40 fits): held-out log P(label | evidence)
+    −0.0712 for the global fit, −0.0697 by class and profile. On universes neither has
+    seen, −0.0896 and −0.0890, better on 26 and worse on 10. Precision at 95% recall there
+    0.720 and 0.741 (24 better, 11 worse); at 90% it is 0.960 for both.
+  - So the acceptance holds on average, not for every fit. The width of the pooling is
+    what decides: with one twice as wide (1.0 e-folds) some fits lost badly on unseen
+    universes.
+  - The global fit has the same guard now: the configured priors stand where it does worse
+    on the held-out labels, as the caller's did (−0.652 to −0.683).
+  - **Effect on the audit: not yet measured.** The caller has to supply `leverage` and
+    refit first (fafnir#274).
 
 ## 5. Generality rules for this plan
 

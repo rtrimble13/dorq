@@ -1169,3 +1169,29 @@ TEST_CASE("N3: DQ601 reports a cohort only beyond the day's base rate") {
           3);
   }
 }
+
+TEST_CASE("DE-32: metadata: a fund's leverage") {
+  dorq::Context context;
+  std::istringstream in(
+      "series,asset_type,leverage\nA,etf,3\nB,etf,-1\nC,etf,2x\nD,etf,\nE,etf,0\nF,etf,high\n"
+      "G,etf,30\n");
+  dorq::read_meta(in, "m.csv", context);
+  const auto leverage = [&context](const char* id) { return context.meta.at(id).leverage; };
+  CHECK(leverage("A") == 3.0);
+  CHECK(leverage("B") == -1.0);
+  CHECK(leverage("C") == 2.0);
+  for (const char* id : {"D", "E", "F", "G"}) {
+    CHECK_FALSE(leverage(id).has_value());
+  }
+  REQUIRE(context.issues.size() == 3);
+  CHECK(context.issues[0].message ==
+        "leverage \"0\" is not a multiple between -10 and 10, other than 0; it is left unset");
+  CHECK(dorq::series_class(&context.meta.at("B")).leverage == -1.0);
+  CHECK(dorq::series_class(&context.meta.at("D")).leverage == 1.0);
+  CHECK(dorq::series_class(nullptr).leverage == 1.0);
+
+  dorq::Context other;
+  std::istringstream factor("series,leverage_factor\nA,-2\n");
+  dorq::read_meta(factor, "m.csv", other);
+  CHECK(other.meta.at("A").leverage == -2.0);
+}

@@ -415,6 +415,7 @@ Engine::Processed Engine::process(Work& work) const {
                             .tick_size = meta != nullptr ? meta->tick_size : std::nullopt,
                             .market = context_.market ? &*context_.market : nullptr,
                             .nav_priced = meta != nullptr && meta->nav_priced.value_or(false),
+                            .cls = series_class(meta),
                             .trade_size = settings.coverage.trade_size});
   }
   const SeriesContext context{

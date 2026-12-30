@@ -48,6 +48,7 @@ dorq calibrate bars.csv --labels labels.jsonl --config priors/fafnir.toml \
 | `--clean-unlabelled` | Count a scored move that matches no label as a market fact. Use this only when every fault is labelled, as with dorq-synth |
 | `--constants T` | Fit the models' constants too: `all`, or tables by commas (`price.model.volume`). Slow; needs `--holdout` ([below](#the-models-constants)) |
 | `--no-grid` | Keep `jump_prob`, `jump_scale` and `ratio_tolerance` as configured |
+| `--no-classes` | Fit one set of priors, jumps and volatilities for every series ([below](#classes-and-profiles)) |
 | `--no-isotonic` | Write no `p_error_map` |
 
 ## What it fits
@@ -85,7 +86,12 @@ dorq calibrate bars.csv --labels labels.jsonl --config priors/fafnir.toml \
    best mean penalized log-likelihood per observation wins. Different settings
    score slightly different sets of moves, so the mean is used rather than the
    sum.
-5. **The p_error map.** The fitted model's `p_error` on the training observations
+   With 30 or more held-out observations, the configured priors and settings stand if
+   the fit explains those worse (since 0.29.0); the summary says so.
+5. **Classes and profiles** (since 0.29.0, DE-32). What differs from one kind of series
+   to another is fitted next, each part pooled toward the global fit
+   ([Classes and profiles](#classes-and-profiles)).
+6. **The p_error map.** The fitted model's `p_error` on the training observations
    is regressed onto whether each one was an error. The regression is isotonic:
    up to 20 equal-count bins, then pool adjacent violators. The result is a
    rising list of knots. dorq interpolates linearly between knots and holds the
@@ -96,6 +102,61 @@ dorq calibrate bars.csv --labels labels.jsonl --config priors/fafnir.toml \
 Determinism holds throughout. The series are scored in input order, the fit
 starts from the configured priors, and knots are rounded to six decimals. The
 same input, labels and configuration therefore give the same file.
+
+## Classes and profiles
+
+A 6% day is ordinary for a triple-leveraged fund and news for a bond fund. One set of
+settings for both misreads one of them. Since 0.29.0 (DE-32) the fit also learns what
+differs by class of series and by profile. `--no-classes` turns this off.
+
+**A class** is the series' asset type and leverage (from `--meta`), its price level and
+its dollar volume, as in `etf/3x/20+/liquid`
+([configuration.md](configuration.md#classes-of-series)). Without `--meta`, price level
+and dollar volume still tell classes apart.
+
+1. **Volatility.** Every series with 60 returns has a volatility of its own, and no label
+   is needed to learn from it. The fit takes the table in `[price.model]`
+   (`class_volatility`, `thin_volatility`) from them, then gives each class of 3 series or
+   more its own. A class's distance from the table is shrunk by how few series it has,
+   and by how little classes differ in this input. The leverage multiplies the table, so a class
+   nobody has labelled or seen still starts from a sensible place.
+2. **Jumps.** A class with 10 training observations gets its own `jump_prob` and
+   `jump_scale`: how often a real move is a jump, and how large. They are a posterior mean
+   under a prior centred on the global values. The prior's width, 0.25 or 0.5 e-folds, is
+   the one the held-out labels prefer, and 0.25 where they are fewer than 30.
+3. **Priors by profile.** A profile whose series have 10 training observations gets its
+   own `[priors]`, fitted as the global ones are but under a prior centred on those (0.75
+   e-folds wide). A series that several profiles match counts for the last of them, whose
+   settings win. A prior the profile sets itself stands.
+
+Each part has to earn its place. With `--holdout`, one that does worse on the held-out
+series is not written, and the summary says `(not kept)`. That test is fair only with
+enough of them (10 series, or 30 observations); with fewer, or without `--holdout`, a part
+stands on its pooling alone. Use `--holdout`.
+
+```
+class volatilities: 214 series, 142 held out, their error in logs 0.915 as configured, 0.645 with the table fitted, 0.391 by class
+class jumps: 11 classes, spread 0.5
+mean log P(label | evidence), held out: -0.1187 with the global fit, -0.1166 by class, -0.1164 with the profiles' priors
+```
+
+What it gains, on dorq-synth's universe of unlike classes
+([README](../tools/synth/README.md#classes-of-series)): 40 fits, each with 40% of the
+series held out, then applied to a universe it had not seen.
+
+| Mean over 40 | One fit for all | By class and profile | Better / worse |
+|---|---|---|---|
+| Log P(label \| evidence), held-out series | −0.0712 | −0.0697 | 36 / 2 |
+| Log P(label \| evidence), unseen universe | −0.0896 | −0.0890 | 26 / 10 |
+| Precision at 80% recall, unseen | 0.996 | 0.997 | 8 / 4 |
+| Precision at 90% recall, unseen | 0.960 | 0.960 | 16 / 11 |
+| Precision at 95% recall, unseen | 0.720 | 0.741 | 24 / 11 |
+
+The first row flatters the class fit, since the same held-out series decide what is kept.
+The unseen universes are the fair test. The gain there is small on average, and a given
+fit can lose. It shows at high recall, where the faults that look like their class's
+ordinary moves are. A series with a long history has mostly made up its own mind about its
+volatility; the class matters most for new listings and thin names.
 
 ## Weights
 
@@ -147,6 +208,23 @@ revert_max_bars = 4
 market_move = 0.8815
 ...
 
+[price.model]           # by class, unless --no-classes
+class_volatility = [0.04665, 0.04433, 0.01262, 0.009867]
+thin_volatility = 1.386
+
+[price.classes."etf/3x/20+/liquid"]
+volatility = 0.04271
+jump_prob = 0.05141
+jump_scale = 4.152
+...
+
+[profiles.leveraged.match]    # as configured, so the file stands alone
+leverage = [3, -2]
+
+[profiles.leveraged.priors]
+market_move = 0.9911
+...
+
 [calibration]
 version = "labels"
 p_error_map = [
@@ -169,6 +247,10 @@ included files are read first, so the including file's own keys still win
 effective settings and their hash, so a calibration change shows as a config change. In
 fafnir, `detail.dorq.config_hash` then records which calibration produced each
 flag.
+
+A profile in the fit is the profile of that name in your file: your keys go over its keys.
+A `jump_prob`, `jump_scale` or `[price.model]` volatility you set yourself replaces the
+classes' own too, so leave those out where the fit should speak.
 
 On dorq-synth, a fit on seed 1 applied to seeds 2–6 removes every report on the
 thin-name and rate hard negatives. DQ201 keeps a precision of 1.0. Precision at

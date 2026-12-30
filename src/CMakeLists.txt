@@ -37,6 +37,7 @@ add_library(
   checks/volume.cpp
   cli/app.cpp
   calibrate/calibrate.cpp
+  calibrate/classes.cpp
   calibrate/constants.cpp
   calibrate/labels.cpp
   calibrate/statements.cpp

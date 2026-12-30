@@ -164,6 +164,10 @@ struct SplitPick {
 
 void apply_split(SeriesPlan& plan, std::size_t from, double price_factor);
 
+namespace classes {
+struct Spec;
+}
+
 class Generator {
  public:
   explicit Generator(std::uint64_t seed) : rng_(seed), calendar_(dorq::CalendarKind::kXnys) {}
@@ -214,6 +218,18 @@ class Generator {
     std::ostream& labels;
   };
   void run_feeds(const FeedsOutputs& out);
+
+  // The classes universe (DE-32): seven classes of security that move by different
+  // amounts, with meta.csv's asset type and leverage, half of them listed lately.
+  struct ClassesOutputs {
+    std::ostream& bars;
+    std::ostream& meta;
+    std::ostream& labels;
+    std::ostream& labels_jsonl;
+  };
+  void run_classes(const ClassesOutputs& out);
+  void class_series(const classes::Spec& spec, const std::string& id,
+                    const std::vector<Date>& dates, std::ostream& bars);
 
  private:
   // What one night's events in the newest-bar universe have used: a series per
@@ -1709,6 +1725,148 @@ void Generator::run_provenance(const ProvenanceOutputs& out) {
 }
 
 // ---------------------------------------------------------------------------
+// The classes universe (DE-32)
+
+namespace classes {
+
+// One class of securities: how it moves, and how often its data is wrong. Sizes are in
+// a day's volatility, rates per bar.
+struct Spec {
+  const char* prefix;
+  const char* asset_type;
+  const char* leverage;  // meta.csv's; empty for none
+  int count;
+  double price_low, price_high;
+  double volume_low, volume_high;
+  double vol_low, vol_high;
+  double jump_rate;  // real news: a move of jump_size volatilities, t-distributed
+  double jump_size;
+  double jump_fades;  // the share of jumps whose next session gives most of it back
+  double bad_rate;    // a bad print
+  double split_rate;  // a split the data does not record
+};
+
+constexpr std::array<Spec, 7> kSpecs = {{
+    {"LRG", "equity", "", 90, 40, 300, 1e6, 8e6, 0.011, 0.02, 0.006, 5, 0.05, 0.0012, 0.0002},
+    {"SML", "equity", "", 90, 6, 18, 1e5, 8e5, 0.025, 0.04, 0.002, 4, 0.0, 0.0012, 0.0004},
+    {"MIC", "equity", "", 90, 0.6, 4, 2e4, 3e5, 0.05, 0.08, 0.030, 9, 0.40, 0.0012, 0.0008},
+    {"IDX", "etf", "", 75, 30, 300, 5e5, 5e6, 0.006, 0.011, 0.001, 3, 0.0, 0.0012, 0.0001},
+    {"LEV", "etf", "3", 75, 21, 90, 5e5, 5e6, 0.04, 0.07, 0.020, 8, 0.25, 0.0012, 0.0010},
+    {"INV", "etf", "-2", 60, 21, 90, 2e5, 2e6, 0.02, 0.035, 0.002, 4, 0.0, 0.0012, 0.0010},
+    {"CEF", "fund", "", 75, 8, 18, 3e4, 3e5, 0.005, 0.009, 0.001, 3, 0.0, 0.0012, 0.0},
+}};
+
+}  // namespace classes
+
+// One series of a class: its bars, and its events' labels.
+void Generator::class_series(const classes::Spec& spec, const std::string& id,
+                             const std::vector<Date>& dates, std::ostream& bars) {
+  const std::size_t n = dates.size();
+  const auto event = [this, &id](Date first, Date last, const char* kind, const char* expect) {
+    labels_.emplace_back(id, first, last, kind, expect, *expect == '\0' ? "DQ2" : "");
+  };
+  // Half are listed late in the window: a short history leans on its class.
+  const std::size_t start =
+      rng_.chance(0.5) ? n - static_cast<std::size_t>(rng_.integer(15, 80)) : 0;
+  const double vol = rng_.log_uniform(spec.vol_low, spec.vol_high);
+  const double volume = rng_.log_uniform(spec.volume_low, spec.volume_high);
+  double level = std::log(rng_.log_uniform(spec.price_low, spec.price_high));
+  double variance = vol * vol;
+  double prev = std::exp(level);
+  double fade = 0.0;
+  double surge = 0.0;
+  std::size_t free = start + 5;  // the next bar an event may take
+  double split = 0.0;            // the log of the splits so far
+  for (std::size_t t = start; t < n; ++t) {
+    double r = std::sqrt(variance) * rng_.t4() + fade;
+    const double ordinary = r;
+    fade = 0.0;
+    surge *= 0.7;
+    // The last bar has an event on it more often: a nightly check judges that one.
+    const double lift = t + 1 == n ? 25.0 : 1.0;
+    const double u = rng_.uniform();
+    const double jump_rate = spec.jump_rate * lift;
+    const double bad_rate = spec.bad_rate * lift;
+    const double split_rate = spec.split_rate * lift;
+    double error = 0.0;
+    double volume_step = 0.0;
+    if (t >= free && u < jump_rate + bad_rate + split_rate) {
+      free = t + 12;
+      if (u < jump_rate) {
+        const double size =
+            std::clamp(spec.jump_size * vol * (0.5 + std::fabs(rng_.t4())), 0.0, 1.4);
+        const double jump = rng_.chance(0.5) ? size : -size;
+        r += jump;
+        surge = rng_.chance(0.6) ? rng_.uniform(0.7, 2.5) : 0.0;
+        fade = rng_.chance(spec.jump_fades) ? -jump * rng_.uniform(0.6, 1.0) : 0.0;
+        event(dates[t], dates[std::min(t + 1, n - 1)], "hn_jump", "");
+      } else if (u < jump_rate + bad_rate) {
+        const double size = std::log(rng_.log_uniform(1.35, 2.5));
+        error = rng_.chance(0.5) ? size : -size;
+        event(dates[t], dates[t], "bad_print", "DQ201|DQ202|DQ203|DQ204|DQ601");
+      } else {
+        const bool reverse = std::exp(level) < 20.0 || *spec.leverage != '\0';
+        static constexpr std::array<double, 3> kReverse = {4.0, 5.0, 10.0};
+        static constexpr std::array<double, 3> kForward = {0.5, 1.0 / 3.0, 0.25};
+        const double factor =
+            (reverse ? kReverse : kForward).at(static_cast<std::size_t>(rng_.integer(0, 2)));
+        volume_step = std::log(factor);
+        event(dates[t], dates[t], "unreported_split", "DQ203|DQ601");
+      }
+    }
+    split += volume_step;
+    level += r + volume_step;
+    prev *= std::exp(volume_step);
+    variance =
+        std::min(vol * vol * 0.03 + 0.06 * ordinary * ordinary + 0.91 * variance, 16.0 * vol * vol);
+    const double spread = 0.5 * std::sqrt(variance) + 0.15 * std::fabs(r);
+    const double wrong = std::exp(error);
+    const double close = std::exp(level);
+    const double open = prev * std::exp(rng_.uniform() * (level - std::log(prev)));
+    const double high = std::max(open, close) * std::exp(std::fabs(rng_.normal()) * spread);
+    const double low = std::min(open, close) * std::exp(-std::fabs(rng_.normal()) * spread);
+    const Class cls = spec.price_high < 5.0 ? Class::kPenny : Class::kLiquid;
+    const double c = round_price(close * wrong, cls);
+    const double o = round_price(open * wrong, cls);
+    bars << id << ',' << dates[t].to_string() << ',' << price_text(o, cls) << ','
+         << price_text(std::max({round_price(high * wrong, cls), o, c}), cls) << ','
+         << price_text(std::min({round_price(low * wrong, cls), o, c}), cls) << ','
+         << price_text(c, cls) << ','
+         << dorq::format_number(std::round(volume * std::exp(0.4 * rng_.normal() + surge - split)))
+         << '\n';
+    prev = close;
+  }
+}
+
+void Generator::run_classes(const ClassesOutputs& out) {
+  const std::vector<Date> dates = sessions(Date::from_ymd(2022, 1, 3), 420);
+  out.bars << "series,date,open,high,low,close,volume\n";
+  out.meta << "series,asset_type,leverage\n";
+  for (const classes::Spec& spec : classes::kSpecs) {
+    for (int i = 1; i <= spec.count; ++i) {
+      const std::string id = std::string{spec.prefix} + (i < 10 ? "0" : "") + std::to_string(i);
+      out.meta << id << ',' << spec.asset_type << ',' << spec.leverage << '\n';
+      class_series(spec, id, dates, out.bars);
+    }
+  }
+  out.labels << "series,first,last,kind,expect,codes\n";
+  for (const Label& l : labels_) {
+    const char* cls = l.kind == "unreported_split" ? "context_gap" : "data_error";
+    if (l.expect.empty()) {
+      cls = "market_fact";
+    }
+    out.labels << l.series << ',' << l.first.to_string() << ',' << l.last.to_string() << ','
+               << l.kind << ',' << l.expect << ',' << l.codes << '\n';
+    out.labels_jsonl << R"({"series":")" << l.series << R"(","first":")" << l.first.to_string()
+                     << R"(","last":")" << l.last.to_string() << R"(","class":")" << cls
+                     << R"(","kind":")" << l.kind << R"(",)"
+                     << (l.expect.empty() ? R"("codes":")" + l.codes + "\""
+                                          : R"("expect":")" + l.expect + "\"")
+                     << R"(,"verified":true})" << '\n';
+  }
+}
+
+// ---------------------------------------------------------------------------
 // The feeds universe (DE-21)
 
 void Generator::run_feeds(const FeedsOutputs& out) {
@@ -1871,6 +2029,7 @@ struct Result {
   std::string code;
   std::string severity;
   std::string message;
+  double p_error = 0.0;
   // A statement finding's period, version and item, from the CSV's statement
   // columns; empty when the finding names none.
   std::string statement;
@@ -2022,7 +2181,8 @@ std::vector<Label> read_labels(const std::string& path) {
 
 // dorq's --format csv output, at warn and above: precision and recall are
 // measured there.
-std::vector<Result> read_results(const std::string& path) {
+// The results of a CSV report. Info findings only where the caller asks for them.
+std::vector<Result> read_results(const std::string& path, bool with_info = false) {
   std::vector<Result> results;
   const auto rows = read_csv(path);
   if (rows.empty()) {
@@ -2034,15 +2194,19 @@ std::vector<Result> read_results(const std::string& path) {
   const auto period_type = optional_column(h, "period_type");
   const auto version = optional_column(h, "version_no");
   const auto item = optional_column(h, "item");
+  const auto p_error = optional_column(h, "p_error");
   for (std::size_t i = 1; i < rows.size(); ++i) {
     const auto& row = rows[i];
     Result r;
+    if (const std::string p = cell_of(row, p_error); !p.empty()) {
+      r.p_error = std::stod(p);
+    }
     r.statement = cell_of(row, statement);
     r.period_type = cell_of(row, period_type);
     r.version = cell_of(row, version);
     r.item = cell_of(row, item);
     r.severity = row.at(column(h, "severity"));
-    if (r.severity == "info") {
+    if (r.severity == "info" && !with_info) {
       continue;
     }
     r.series = row.at(column(h, "series"));
@@ -2262,6 +2426,50 @@ int score(const std::string& labels_path, const std::string& results_path,
   return failed == 0 ? 0 : 1;
 }
 
+// The precision of a ranking at a fixed recall (DE-32): results ordered by p_error, down
+// to where that share of the labelled faults has a report. A fault counts at the largest
+// p_error among the reports that overlap it; a report that overlaps none is false. The
+// severity plays no part, so two fits compare whatever they report at warn.
+double precision_at(const std::string& labels_path, const std::string& results_path,
+                    double recall) {
+  const std::vector<Label> labels = read_labels(labels_path);
+  const std::vector<Result> results = read_results(results_path, true);
+  std::vector<double> found;
+  std::vector<double> wrong;
+  std::vector<const Label*> faults;
+  for (const Label& l : labels) {
+    if (!l.expect.empty()) {
+      faults.push_back(&l);
+    }
+  }
+  found.assign(faults.size(), 0.0);
+  for (const Result& r : results) {
+    bool on_fault = false;
+    for (std::size_t i = 0; i < faults.size(); ++i) {
+      if (overlaps(r, *faults[i], 3)) {
+        on_fault = true;
+        found[i] = std::max(found[i], r.p_error);
+      }
+    }
+    if (!on_fault) {
+      wrong.push_back(r.p_error);
+    }
+  }
+  if (found.empty()) {
+    return 0.0;
+  }
+  std::sort(found.rbegin(), found.rend());
+  const auto wanted = static_cast<std::size_t>(
+      std::ceil(std::clamp(recall, 0.0, 1.0) * static_cast<double>(found.size())));
+  const double floor = found.at(std::max<std::size_t>(wanted, 1) - 1);
+  if (floor <= 0.0) {
+    return 0.0;  // that share is never reached
+  }
+  const auto at_least = [floor](double p) { return p >= floor; };
+  const auto right = static_cast<double>(std::count_if(found.begin(), found.end(), at_least));
+  return right / (right + static_cast<double>(std::count_if(wrong.begin(), wrong.end(), at_least)));
+}
+
 // Copies JSON Lines text, with each number that has a fraction or an exponent
 // rounded to `digits` significant digits. The last digit or two of such a number
 // depend on the C library's log and exp (ADR 0001), so the bars golden test
@@ -2305,6 +2513,35 @@ std::string round_numbers(std::string_view text, int digits) {
   return out;
 }
 
+void print_precision(const std::string& labels, const std::string& results, double recall) {
+  const double precision = precision_at(labels, results, recall);
+  std::cout << dorq::format_number(std::round(1000.0 * precision) / 1000.0) << "\n";
+}
+
+int write_classes(const std::filesystem::path& out, std::uint64_t seed) {
+  std::filesystem::create_directories(out);
+  std::ofstream bars(out / "bars.csv", std::ios::binary);
+  std::ofstream meta(out / "meta.csv", std::ios::binary);
+  std::ofstream labels(out / "labels.csv", std::ios::binary);
+  std::ofstream labels_jsonl(out / "labels.jsonl", std::ios::binary);
+  Generator(seed).run_classes({bars, meta, labels, labels_jsonl});
+  return bars && meta && labels && labels_jsonl ? 0 : 2;
+}
+
+// K universes' bars in one file, the series of copy i named "<i>_<id>": a large input
+// for timing (doc/performance.md). Copy i uses seed N + i.
+int write_bench(const std::string& out, std::uint64_t copies, std::uint64_t seed) {
+  std::ofstream bars(out, std::ios::binary);
+  std::ostringstream ignored;
+  bars << "series,date,open,high,low,close,volume\n";
+  for (std::uint64_t i = 0; i < copies; ++i) {
+    ignored.str("");
+    Generator(seed + i, std::to_string(i) + "_")
+        .run({bars, ignored, ignored, ignored, ignored, ignored, ignored});
+  }
+  return bars ? 0 : 2;
+}
+
 int usage() {
   std::cerr << "usage: dorq-synth generate [--seed N] --out DIR\n"
                "       dorq-synth statements [--seed N] --out DIR\n"
@@ -2312,7 +2549,9 @@ int usage() {
                "       dorq-synth newest [--seed N] --out DIR\n"
                "       dorq-synth provenance [--seed N] --out DIR\n"
                "       dorq-synth feeds [--seed N] --out DIR\n"
+               "       dorq-synth classes [--seed N] --out DIR\n"
                "       dorq-synth score --labels F --results F [--gates F] [--verbose]\n"
+               "       dorq-synth precision --labels F --results F --recall X\n"
                "       dorq-synth round --in F --out F [--digits N]\n"
                "       dorq-synth bench --copies K [--seed N] --out FILE\n";
   return 2;
@@ -2378,6 +2617,10 @@ int main(int argc, char** argv) {
       Generator(seed).run_feeds({bars, meta, labels});
       return bars && meta && labels ? 0 : 2;
     }
+    if (args[1] == "classes") {
+      const auto out = value("--out");
+      return out ? write_classes(*out, std::stoull(value("--seed").value_or("1"))) : usage();
+    }
     if (args[1] == "provenance") {
       const auto out = value("--out");
       if (!out) {
@@ -2408,23 +2651,12 @@ int main(int argc, char** argv) {
       return synth::verify_statements(*dir, *config) == 0 ? 0 : 1;
     }
     if (args[1] == "bench") {
-      // K universes' bars in one file, the series of copy i named "<i>_<id>": a
-      // large input for timing (doc/performance.md). Copy i uses seed N + i.
       const auto out = value("--out");
       const auto copies = value("--copies");
       if (!out || !copies) {
         return usage();
       }
-      const std::uint64_t seed = std::stoull(value("--seed").value_or("1"));
-      std::ofstream bars(*out, std::ios::binary);
-      std::ostringstream ignored;
-      bars << "series,date,open,high,low,close,volume\n";
-      for (std::uint64_t i = 0; i < std::stoull(*copies); ++i) {
-        ignored.str("");
-        Generator(seed + i, std::to_string(i) + "_")
-            .run({bars, ignored, ignored, ignored, ignored, ignored, ignored});
-      }
-      return bars ? 0 : 2;
+      return write_bench(*out, std::stoull(*copies), std::stoull(value("--seed").value_or("1")));
     }
     if (args[1] == "round") {
       const auto in = value("--in");
@@ -2439,6 +2671,16 @@ int main(int argc, char** argv) {
       std::ofstream rounded(*out, std::ios::binary);
       rounded << round_numbers(text.str(), digits);
       return source && rounded.flush() ? 0 : 2;
+    }
+    if (args[1] == "precision") {
+      const auto labels = value("--labels");
+      const auto results = value("--results");
+      const auto recall = value("--recall");
+      if (!labels || !results || !recall) {
+        return usage();
+      }
+      print_precision(*labels, *results, std::stod(*recall));
+      return 0;
     }
     if (args[1] == "score") {
       const auto labels = value("--labels");
