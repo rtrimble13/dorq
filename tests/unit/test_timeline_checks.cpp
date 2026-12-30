@@ -239,6 +239,26 @@ TEST_CASE(
   CHECK(reports(r.out, "DQ931", "CLEAN", true).empty());
 }
 
+TEST_CASE("DE-33: DQ931 takes a filing weeks before the usual lag for a real one") {
+  const TempDir dir;
+  std::string csv;
+  // A 10-K 28 days before its usual 70, in 2013; and one dated 3 days after the year.
+  const auto lag = [](int q) { return (q % 4 == 3 ? 70 : 40) + q % 3; };
+  Company soon;
+  soon.id = "SOON";
+  soon.filed = [lag](int q) { return plus(quarter_end(q), q == 15 ? 42 : lag(q)); };
+  csv += company(soon);
+  Company press;
+  press.id = "PRESS";
+  press.filed = [lag](int q) { return plus(quarter_end(q), q == 15 ? 3 : lag(q)); };
+  csv += company(press);
+  const Result r = check(dir, csv);
+  INFO(r.err);
+  REQUIRE(r.status == 0);
+  CHECK(reports(r.out, "DQ931", "SOON", true).empty());
+  CHECK(reports(r.out, "DQ931", "PRESS").size() == 1);
+}
+
 TEST_CASE("DQ932: a new version at x1000 is the new version's error, a corrected one the old's") {
   const TempDir dir;
   std::string csv;

@@ -413,6 +413,7 @@ has one.
 | `ytd_no_q4` | DQ916 | 2 fiscal years with no Q4 in force (on every statement; an `hn_covered_quarter` label too) whose Q2 and Q3 hold the year to date |
 | `identity_dropped_field`, `identity_doubled_field` | DQ903, DQ911 | 4 totals missing one of their terms, and 4 counting one twice. A label expects DQ903, which names the term; or, where the total breaks another identity that holds on the row, the total (DE-12: one change of it repairs both, so the two breaks are one report on it). A second, on the total, expects DQ911, which sees the total off its series where the term is a large part of it (and DQ915, where the total is left at 0) |
 | `split_missing` | DQ921 | 3 splits that are not on file (a context gap). A split whose quarters an event already holds is always on file and its counts right |
+| `split_missing` (two more) | DQ921 | (DE-33, its own random stream) 2 splits missing from the actions, forward above $40 and reverse below $5 |
 | `counts_wrong_terms` | DQ921 | 3 quarters, the first known after a split on file, whose share counts are left in the old terms |
 | `share_count_unit` | DQ922, DQ921 | 4 runs of 1–3 quarters whose weighted-average shares are at ×1,000 or ×0.001, against the outstanding count of the same filings |
 | `filing_at_period_end` | DQ931 | 3 periods whose filing date, and `known_from`, is the period end |
@@ -445,6 +446,9 @@ has one.
 | `hn_covered_quarter` | - | 4 quarters missing from all three statements, and `ytd_no_q4`'s, in years the annual rows have: what an issuer that filed only the year leaves too (`missing_quarter`, DQ941's fault, before 0.25.0) |
 | `hn_annual_only_era` | - | (DE-34) 3 runs of 1–3 years filed as years only (DQ941) |
 | `hn_semiannual` | - | (DE-34) 2 runs of 2–4 years with only Q2 and Q4 (DQ941) |
+| `hn_share_merger` | - | (DE-33) 3 companies whose count grows 2.2 to 12 times in a quarter, paid at the market price, its average part of the way (DQ92) |
+| `hn_share_reorganization` | - | (DE-33) 2 companies whose count is replaced, at 0.05 to 0.4 or 2.2 to 12 times the old, with a market cap 4 to 25 times the old equity's (DQ92) |
+| `hn_early_filing` | - | (DE-33) 3 10-Ks filed 22 to 34 days before the issuer's usual lag (DQ93) |
 | `hn_delisted` | - | each delisted company, from its last period (DQ94) |
 | `delinquent_filer` | DQ942 | one industrial, still trading, whose last three quarters never arrived: stale at the universe's last session |
 | `mislabelled_quarter` | DQ941 | 2 quarters labelled as the next (Q2 as Q3), one quarter after the one before: a mislabel, told apart from a missing quarter |

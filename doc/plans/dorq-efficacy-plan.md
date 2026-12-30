@@ -6,7 +6,7 @@
   audit is under way: the first cycle led to DQ403's rework for thin names (0.24.0,
   [#78](https://github.com/rtrimble13/dorq/pull/78)). DE-17
   ([#66](https://github.com/rtrimble13/dorq/issues/66)) stays open until the audit
-  measures it. Phase 3 is under way (DE-34 first). Tracked in
+  measures it. Phase 3 is under way (DE-34 and DE-33 built). Tracked in
   [#40](https://github.com/rtrimble13/dorq/issues/40). The caller's side, in `rtrimble13/fafnir`, is
   `doc/plans/dorq-efficacy.md` there, tracked in fafnir#267.
 - Builds on: the [development plan](dorq-development-plan.md) and the
@@ -171,8 +171,8 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | | [DE-23](https://github.com/rtrimble13/dorq/issues/49) | DQ916's recall on quarters stored year to date: partial storage, one quarter at a time, mixed vintages | M | merged: [#70](https://github.com/rtrimble13/dorq/pull/70), released in 0.21.0 (§4.1) |
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
-| | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | ⬜ |
-| | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | 🔄 |
+| | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | 🔄 |
+| | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | ✅ PR #82 |
 | | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | ⬜ |
 
 Order: Phase 0 first. After each phase, the caller runs an audit cycle and the bar (§2)
@@ -433,8 +433,8 @@ is re-measured. The next phase starts from that evidence, not from this table.
   - **Effect on the audit: not yet measured.** The replay is not the night's
     sample: the 14 judged units were not available to this change. A new dorq
     version starts a new pool.
-- **2026-12-30.** DE-34 is implemented on `claude/de-34-period-cadence`, for 0.25.0, the
-  first of Phase 3.
+- **2026-12-30.** DE-34 merged ([#82](https://github.com/rtrimble13/dorq/pull/82)), in 0.25.0,
+  the first of Phase 3. fafnir 3.93.0 reads DQ952.
   - DQ941 weighs a gap three ways, by `[statements.priors]`: a period missing from the
     input; an issuer that filed only the year, likelier where the annual rows have
     it; and the issuer's own cadence, likelier with each gap of one length in a row.
@@ -452,6 +452,25 @@ is re-measured. The next phase starts from that evidence, not from this table.
     each hole, with none false. Every other code's scores are unchanged.
   - **Effect on the audit: not yet measured.** The caller judged four DQ941 reports on
     0.18.0, one of them right; they are not available here to replay.
+- **2026-12-30.** DE-33 is implemented on `claude/de-33-share-changes`, for 0.26.0, on top
+  of DE-34.
+  - A large real step in a count is, half the time, of any size up to a hundredfold
+    either way (log-uniform), not N(0, 0.35). A step or a pair of counts is at a clean
+    ratio within 0.06 on the log scale (0.1 before), or 2.5 spreads where the line is
+    noisier, and the ratio itself is measured to 0.02 (0.04).
+  - DQ922 weighs the outstanding count's own step from the period before: the average
+    of a period with a merger in it lies anywhere between the counts at its ends. That,
+    not the tail, is what most of its false reports needed.
+  - DQ931's least lag spread is 7 days (3), with a Student t (4 degrees of freedom) below
+    the median. Above it a long lag is still a late filing, at info.
+  - DQ922 once per period was done in DE-12.
+  - dorq-synth: mergers, reorganizations and early 10-Ks as hard negatives, and two more
+    splits missing, on their own random stream.
+  - Synthetic effect (the new universes, seeds 1-24, at warn and above): false reports
+    1 against 0.25.0's 8 for DQ921, 1 against 60 for DQ922, and 0 against 32 for DQ931.
+    Recall is held: 192 of 192, 96 of 96 and 144 of 144 faults, by both.
+  - **Effect on the audit: not yet measured.** On 0.18.0 the caller judged DQ921 right
+    0.41 of the time and DQ922 0.36.
 
 ## 5. Generality rules for this plan
 

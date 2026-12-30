@@ -317,6 +317,58 @@ TEST_CASE("DQ921: no warn on a split on file, an offering or a merger") {
   }
 }
 
+TEST_CASE("DE-33: a large real change is no split, at a ratio or not; a missing split still is") {
+  const TempDir dir;
+  std::string csv;
+  // Each pays for a larger company with its own shares part way through 2013 Q3, at the
+  // market price: the average lies between the counts at the quarter's ends, at a clean
+  // ratio of the outstanding count in the first two.
+  struct Merger {
+    const char* id;
+    double factor;
+    double part;  // the quarter's share before the merger
+  };
+  const std::array<Merger, 4> mergers{
+      {{"HALF", 4.0, 2.0 / 3.0}, {"THIRD", 9.0, 0.75}, {"TENFOLD", 10.0, 0.4}, {"ODD", 2.6, 0.3}}};
+  for (const Merger& m : mergers) {
+    Company c;
+    c.id = m.id;
+    c.outstanding = [m](int q) { return 1e8 * std::pow(1.002, q) * (q >= 14 ? m.factor : 1.0); };
+    c.weighted = [m](int q) {
+      const double after = q >= 14 ? m.factor : 1.0;
+      return 1e8 * std::pow(1.002, q) * (q == 14 ? m.part + (1.0 - m.part) * m.factor : after);
+    };
+    c.price = [](int q) { return 45.0 + (q % 3); };
+    csv += company(c);
+  }
+  Company split;  // 4:1, not on file
+  split.id = "SPLIT";
+  split.splits = {{Date::from_ymd(2013, 8, 20), 4.0}};
+  split.price = [](int q) { return 160.0 + (q % 3); };
+  csv += company(split);
+  Company wrong;  // one quarter's outstanding count left at half
+  wrong.id = "WRONG";
+  wrong.edit = [](int q, Counts& counts) {
+    if (q == 14) {
+      counts.outstanding = std::round(counts.outstanding * 0.5);
+    }
+  };
+  csv += company(wrong);
+  const std::string on_file = actions({});
+  const Result r = check(dir, csv, &on_file);
+  INFO(r.err);
+  REQUIRE(r.status == 0);
+  for (const Merger& m : mergers) {
+    INFO(m.id);
+    CHECK(reports(r.out, "DQ921", m.id).empty());
+    CHECK(reports(r.out, "DQ922", m.id).empty());
+  }
+  const std::vector<std::string> s = reports(r.out, "DQ921", "SPLIT");
+  REQUIRE(s.size() == 1);
+  CHECK(contains(s[0], "a 4:1 split missing from the actions"));
+  CHECK_FALSE(reports(r.out, "DQ922", "WRONG").empty());
+}
+
 TEST_CASE("DQ922: a weighted-average count at a power of ten against the outstanding count") {
   const TempDir dir;
   std::string csv;

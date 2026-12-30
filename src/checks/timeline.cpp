@@ -76,7 +76,7 @@ double lower_median_of(std::vector<double>& v) {
 
 constexpr double kMinLag = 7.0;        // days: no filing comes sooner after its period ends
 constexpr double kFloorPenalty = 2.0;  // nats a day below kMinLag cost an ordinary lag
-constexpr double kLagFloorSd = 3.0;    // days: the least spread of an issuer's own lags
+constexpr double kLagFloorSd = 7.0;    // days: the least spread of an issuer's own lags (DE-33)
 constexpr double kLateWindow = 180.0;  // a late filing lags its usual by up to this
 constexpr double kAmendmentWindow = 400.0;
 // The priors of a late filing, one recorded too early and an amendment's date are
@@ -210,13 +210,18 @@ UsualLag usual_lag(const std::vector<Filing>& filings, std::size_t k) {
   return usual;
 }
 
+// The log density of Student's t with 4 degrees of freedom.
+double student_log_pdf(double z) { return std::log(0.375) - 2.5 * std::log1p(0.25 * z * z); }
+
 // The log density of a lag under each hypothesis.
 std::array<double, 4> lag_log_likelihoods(double x, const UsualLag& usual) {
   const double m = usual.median;
   const double s = usual.sd;
   std::array<double, 4> ll{};
-  ll[0] = log_add(std::log(0.95) + normal_log_pdf(x, m, s),
-                  std::log(0.05) + normal_log_pdf(x, m, 3.0 * s));
+  // DE-33: a filing well before the usual lag is rare and real (a change of filer
+  // status, a year with little to audit): Student t below the median. A filing well
+  // after it is late_filing's.
+  ll[0] = x < m ? student_log_pdf((x - m) / s) - std::log(s) : normal_log_pdf(x, m, s);
   if (x < kMinLag) {
     ll[0] -= kFloorPenalty * (kMinLag - x);  // below any filer's lag
   }

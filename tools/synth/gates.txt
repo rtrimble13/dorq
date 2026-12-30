@@ -176,6 +176,11 @@ hn_covered_quarter max 0
 hn_vendor_hole_member max 0
 hn_annual_only_era max 0
 hn_semiannual max 0
+# DE-33: large real changes of the share count, and a 10-K weeks before its usual
+# lag. A merger's step may land on a split's ratio with its market cap level by chance.
+hn_share_merger max 1
+hn_share_reorganization max 0
+hn_early_filing max 0
 # Real events and real data, which no statement check may report at warn.
 hn_acquisition max 0
 hn_stock_acquisition max 0
