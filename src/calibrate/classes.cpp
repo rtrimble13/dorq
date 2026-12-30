@@ -168,9 +168,9 @@ VolatilityFit fit_volatility(const std::vector<SeriesVolatility>& series,
     const auto it = effects.find(s.price_class);
     return it != effects.end() ? it->second : table.at(s);
   });
-  fit.classes_kept = !fit.classes.empty() &&
-                     (!checked || fit.error_classes <= (fit.table_kept ? fit.error_table
-                                                                       : fit.error_before));
+  fit.classes_kept =
+      !fit.classes.empty() &&
+      (!checked || fit.error_classes <= (fit.table_kept ? fit.error_table : fit.error_before));
   return fit;
 }
 
