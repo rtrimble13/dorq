@@ -11,8 +11,11 @@
 #include <doctest/doctest.h>
 
 #include "config/config.hpp"
+#include "context/context.hpp"
 #include "dorq/calendar.hpp"
 #include "dorq/date.hpp"
+#include "dorq/series.hpp"
+#include "price/features.hpp"
 #include "price/tick.hpp"
 #include "stats/nig.hpp"
 #include "stats/robust.hpp"
@@ -863,4 +866,100 @@ TEST_CASE("P4: a NAV fund's drop that holds, with no dividend on file, is a pend
       check_prices_with_meta(to_csv("7150", spike), "series,nav_priced\n7150,true\n");
   CAPTURE(back.out);
   CHECK(count_matching(back.out, R"("code":"DQ201")") == 1);
+}
+
+// ---------------------------------------------------------------------------
+// DE-32: classes of series
+
+namespace {
+
+dorq::Series series_from(const std::vector<Row>& rows) {
+  dorq::Series s;
+  s.id = "A";
+  s.kind = dorq::SeriesKind::kOhlcv;
+  for (const Row& r : rows) {
+    s.date.push_back(r.date);
+    s.open.push_back(r.open);
+    s.high.push_back(r.high);
+    s.low.push_back(r.low);
+    s.close.push_back(r.close);
+    s.volume.push_back(r.volume);
+    s.close_decimals.push_back(2);
+  }
+  return s;
+}
+
+}  // namespace
+
+TEST_CASE("DE-32: the class prior takes the leverage, or the class's own volatility") {
+  const dorq::Calendar calendar;
+  const dorq::Series series = series_from(walk(300, 50.0, 0.03, 2e6, 5));
+  dorq::PriceSettings settings;
+  const auto features = [&](const dorq::SeriesClass& cls) {
+    return dorq::compute_price_features(series, calendar, settings, nullptr, cls);
+  };
+  const dorq::PriceFeatures plain = features({});
+  const dorq::PriceFeatures inverse = features({"etf", -2.0});
+  CHECK(plain.price_class == "unknown/1x/20+/liquid");
+  CHECK(inverse.price_class == "etf/2x/20+/liquid");
+  CHECK(inverse.class_volatility == doctest::Approx(2.0 * plain.class_volatility));
+  CHECK(inverse.own_volatility == plain.own_volatility);
+  CHECK(plain.own_volatility == doctest::Approx(0.03).epsilon(0.2));
+
+  settings.classes["etf/2x/20+/liquid"].volatility = 0.031;
+  CHECK(features({"etf", -2.0}).class_volatility == 0.031);  // the whole of it
+  CHECK(features({}).class_volatility == plain.class_volatility);
+}
+
+TEST_CASE("DE-32: with a market, a leveraged fund's beta starts from its leverage") {
+  const dorq::Calendar calendar;
+  const std::vector<Row> index = walk(300, 100.0, 0.01, 2e6, 9);
+  const dorq::Series market_series = series_from(index);
+  const dorq::MarketSeries market = dorq::make_market(market_series);
+  // Three times the index a day, in too short a history to learn it well from.
+  std::vector<Row> fund(index.begin(), index.begin() + 40);
+  for (std::size_t t = 1; t < fund.size(); ++t) {
+    const double move = index[t].close / index[t - 1].close - 1.0;
+    fund[t].close = fund[t - 1].close * (1.0 + 3.0 * move);
+  }
+  const dorq::Series series = series_from(fund);
+  const auto beta = [&](double leverage) {
+    return dorq::compute_price_features(series, calendar, {}, &market, {"etf", leverage}).beta[1];
+  };
+  CHECK(std::fabs(beta(3.0) - 3.0) < 0.1);
+  CHECK(std::fabs(beta(3.0) - 3.0) < std::fabs(beta(1.0) - 3.0));
+}
+
+TEST_CASE("DE-32: a class's own jumps weigh a move of its series, and no other's") {
+  // A move that holds: with rare jumps it looks more like an error.
+  std::vector<Row> rows = walk(300, 50.0, 0.02, 2e6, 21);
+  for (std::size_t t = 298; t < rows.size(); ++t) {
+    scale_bar(rows[t], 1.35);
+  }
+  const dorq::test::TempDir dir;
+  dorq::test::write_file(dir.path() / "bars.csv", to_csv("A", rows));
+  dorq::test::write_file(dir.path() / "meta.csv", "series,asset_type,leverage\nA,etf,3\n");
+  const std::string bars = (dir.path() / "bars.csv").string();
+  const std::string meta = (dir.path() / "meta.csv").string();
+  const auto evidence = [&](const std::string& config) {
+    dorq::test::write_file(dir.path() / "dorq.toml", config);
+    const Result r = dorq::test::run_in(
+        dir.path(), {bars.c_str(), "--meta", meta.c_str(), "--select", "DQ2", "--ignore", "DQ206",
+                     "--format", "jsonl", "--show-info", "--exit-zero"});
+    CAPTURE(r.err);
+    CHECK(r.status == 0);
+    return r.out;
+  };
+  // The records name the configuration's hash; the findings are what is compared.
+  const auto findings = [&evidence](const std::string& config) {
+    const std::string out = evidence(config);
+    const auto at = out.find("\"p_error\":");
+    return at == std::string::npos ? std::string{} : out.substr(at, 24);
+  };
+  const std::string plain = findings("");
+  REQUIRE_FALSE(plain.empty());
+  const std::string own = findings("[price.classes.\"etf/3x/20+/liquid\"]\njump_prob = 0.0001\n");
+  CHECK(own != plain);
+  CHECK(own == findings("[price]\njump_prob = 0.0001\n"));
+  CHECK(plain == findings("[price.classes.\"equity/1x/20+/liquid\"]\njump_prob = 0.0001\n"));
 }

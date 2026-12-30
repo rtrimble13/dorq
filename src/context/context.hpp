@@ -51,6 +51,8 @@ struct SeriesMeta {
   std::string asset_type;  // equity, etf, fund, rate, ... (lower case)
   std::optional<bool> nav_priced;
   std::optional<double> tick_size;
+  // How many times its index a fund moves in a day: 3, -1 (DE-32). Unset: not leveraged.
+  std::optional<double> leverage;
   std::string peer_group;
   std::string exchange;
   // The security's trading life and its statements (DQ94x).
@@ -63,6 +65,18 @@ struct SeriesMeta {
   std::string industry;
   std::optional<bool> statements_expected;  // the vendor files statements for it
 };
+
+// What --meta says of a series' class (DE-32).
+struct SeriesClass {
+  std::string_view asset_type;
+  double leverage = 1.0;
+};
+
+// What of it the price model's class takes (DE-32); a series --meta does not list has none.
+[[nodiscard]] inline SeriesClass series_class(const SeriesMeta* meta) {
+  return meta == nullptr ? SeriesClass{}
+                         : SeriesClass{meta->asset_type, meta->leverage.value_or(1.0)};
+}
 
 // A line item of the statements, from --items (fafnir's ref.statement_line_item).
 struct LineItem {

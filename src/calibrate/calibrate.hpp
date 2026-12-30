@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "calibrate/classes.hpp"
 #include "calibrate/labels.hpp"
 #include "config/config.hpp"
 #include "context/context.hpp"
@@ -27,6 +28,7 @@ struct CalibrateOptions {
   bool clean_unlabelled = false;
   bool grid = true;      // search jump_prob, jump_scale and ratio_tolerance
   bool isotonic = true;  // fit the p_error map
+  bool classes = true;   // fit each class of series and each profile (DE-32)
   double holdout = 0.0;  // the share of series held out for the report, by id hash
   unsigned threads = 1;
   std::string version;  // names the calibration ([calibration] version)
@@ -38,8 +40,9 @@ struct Observation {
   std::array<double, kPriceHypotheses> log_likelihood{};
   std::array<bool, kPriceHypotheses> considered{};
   std::array<bool, kPriceHypotheses> allowed{};
-  bool error = false;  // a data error or a context gap
-  bool test = false;   // held out
+  bool error = false;      // a data error or a context gap
+  bool test = false;       // held out
+  std::size_t series = 0;  // its place in the input
   // The label's weight (DE-01): the observation's log-likelihood and its point in
   // the p_error map count this many times.
   double weight = 1.0;
@@ -92,6 +95,40 @@ struct Fit {
   double test_mean_log_lik = 0.0;
 };
 
+// DE-32: one class's jumps, pooled toward the global fit's, and what it learned from.
+struct ClassJumps {
+  std::size_t observations = 0;  // training
+  double jump_prob = 0.0;
+  double jump_scale = 0.0;
+};
+
+// DE-32: one profile's priors, pooled toward the global fit's.
+struct ProfilePriors {
+  std::string name;
+  std::size_t observations = 0;  // training, of the series whose last profile it is
+  std::size_t test_observations = 0;
+  PricePriors priors;
+  double test_global = 0.0;  // mean log P(label | evidence) held out, with the global priors
+  double test_own = 0.0;     // ... and with these
+  bool kept = false;
+  std::string match_toml;  // its match table, and which priors it sets itself
+  PricePatch own;
+};
+
+// DE-32: what differs by class and by profile. Each part stands only where the held-out
+// series or observations do not speak against it.
+struct ClassFit {
+  VolatilityFit volatility;
+  std::map<std::string, ClassJumps> jumps;
+  std::vector<ProfilePriors> profiles;
+  // Mean log P(label | evidence) of the held-out observations: the global fit's, with the
+  // classes, and with the profiles' priors too.
+  double test_global = 0.0;
+  double test_classes = 0.0;
+  double test_profiles = 0.0;
+  double jumps_spread = 0.0;  // the pooling the held-out labels chose, in e-folds
+};
+
 // DE-17: one bars code's own p_error map ([calibration.codes]), fitted on the
 // reports the checks make with the fitted settings that a label judges.
 struct CodeMapFit {
@@ -118,6 +155,11 @@ struct CalibrationReport {
   BlockFit blocks;  // DE-13
   Fit before;       // the configuration as given
   Fit after;
+  // The configured priors and jumps stand: the fit did worse on the held-out labels.
+  bool configured_kept = false;
+  bool classes_fitted = false;
+  ClassFit classes;
+  PriceClasses price_classes;  // [price.classes], the configured ones with the fit's over them
   std::vector<std::pair<double, double>> p_error_map;
   double ece_before = 0.0;  // on the held-out observations, or all when none
   double ece_after = 0.0;
@@ -135,7 +177,9 @@ struct CalibrationReport {
 
 // The fitted settings as a TOML file for `include`, with the fit summarised in
 // comments.
-[[nodiscard]] std::string priors_toml(const CalibrationReport& report);
+// `model_lines` are further keys of [price.model] (--constants).
+[[nodiscard]] std::string priors_toml(const CalibrationReport& report,
+                                      const std::string& model_lines = {});
 
 // The fit summarised for people.
 [[nodiscard]] std::string calibration_summary(const CalibrationReport& report);

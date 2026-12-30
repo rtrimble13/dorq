@@ -206,6 +206,7 @@ struct PriceContext {
   std::optional<double> tick_size = std::nullopt;  // --meta: the tick, instead of inferring it
   const MarketSeries* market = nullptr;            // --market
   bool nav_priced = false;                         // --meta: struck once a day at NAV
+  SeriesClass cls = {};                            // --meta: its asset type and leverage
   double trade_size = 0.0;  // [coverage] trade_size: a volume median below it is no base
 };
 

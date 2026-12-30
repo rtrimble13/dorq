@@ -120,6 +120,7 @@ With `--actions`:
 | `asset_type` | `type` | `equity`, `etf`, `fund`, `rate`, ... (matched ignoring case) |
 | `nav_priced` | `nav` | `true` or `false` |
 | `tick_size` | `tick` | the exchange tick |
+| `leverage` | `leverage_factor` | how many times its index a fund moves in a day: `3`, `-1`, `2x`. Empty: not leveraged |
 | `peer_group` | `family` | series that move together (a fund family) |
 | `exchange` | `exchange_code`, `mic` | the listing exchange |
 | `currency` | `trading_currency`, `trade_currency` | the currency it trades in (DQ944) |
@@ -135,12 +136,19 @@ Every column but `series` is optional, and a series may appear only once. The ot
 names are fafnir's (`core.security`, `core.vendor_security`). A date may be a
 timestamp, read as its day.
 
-- **Profiles** can match `asset_type`, `nav_priced`, `exchange` and `peer_group`
+- **Profiles** can match `asset_type`, `nav_priced`, `exchange`, `peer_group`, `sector`
+  and `leverage`
   (doc/configuration.md). A profile that matches on one of these never matches a
   series the file does not list.
 - **`tick_size`** replaces the tick dorq infers from the date and price, in the
   price model's grid (DQ2xx), DQ107 and DQ403. The grid is still at least the
   decimals the prices are written to.
+- **`leverage`** (since 0.29.0): the price model expects a fund to move that many times as
+  far. Its size multiplies the class prior on volatility, and with `--market` its beta
+  starts from the leverage, sign and all, instead of 1. With `asset_type` it names the
+  series' class, which `dorq calibrate` fits
+  ([calibration.md](calibration.md#classes-and-profiles)). A value that is not a multiple
+  between -10 and 10, or is 0, is left unset (DQ109).
 - **`peer_group`**: siblings in a group that move by the same split ratio on the
   same day are evidence that each split (DQ601).
 - **Load groups** (`[coverage] cohort_by`): `exchange`, `asset_type` or

@@ -16,6 +16,8 @@
 #include <doctest/doctest.h>
 
 #include "calibrate/calibrate.hpp"
+#include "calibrate/classes.hpp"
+#include "calibrate/constants.hpp"
 #include "calibrate/labels.hpp"
 #include "config/config.hpp"
 #include "dorq/calendar.hpp"
@@ -739,7 +741,7 @@ TEST_CASE("DE-35: dorq calibrate --constants moves a constant the labels speak a
   const std::string toml = read_text(dir.path() / "fit.toml");
   INFO(kept.out);
   CHECK(contains(toml, "# constants: "));
-  CHECK_FALSE(contains(toml, "not kept"));
+  CHECK_FALSE(contains(toml, "# constants: not kept"));
   // It is a config file the checks read, with the constants moved and only those.
   const dorq::Config read = dorq::load_config(dir.path() / "fit.toml");
   const dorq::VolumeModel& volume = read.price.model.volume;
@@ -762,4 +764,119 @@ TEST_CASE("DE-35: dorq calibrate --constants moves a constant the labels speak a
   const Result other_kind = fit("statements.model.identities", "0.3", "2", "none.toml");
   CHECK(other_kind.status == 2);
   CHECK(contains(other_kind.err, "is not one of this input's tables: all, price.model"));
+}
+
+// ---------------------------------------------------------------------------
+// DE-32: classes and profiles
+
+namespace {
+
+// `n` series of a class about one volatility, every third held out where `test`.
+void add_class(std::vector<dorq::SeriesVolatility>& out, const std::string& name, double leverage,
+               int n, double volatility, bool test) {
+  Noise noise(out.size() + 3U);
+  for (int i = 0; i < n; ++i) {
+    out.push_back({.price_class = name,
+                   .level = 3,
+                   .thin = false,
+                   .leverage = leverage,
+                   .volatility = volatility * std::exp(0.2 * noise.normal()),
+                   .test = test && i % 3 == 0});
+  }
+}
+
+}  // namespace
+
+TEST_CASE("DE-32: fit_volatility learns the table, and each class pooled toward it") {
+  const dorq::PriceModel configured;
+  std::vector<dorq::SeriesVolatility> series;
+  add_class(series, "equity/1x/20+/liquid", 1.0, 60, 0.02, true);
+  add_class(series, "etf/1x/20+/liquid", 1.0, 60, 0.008, true);
+  add_class(series, "fund/1x/20+/liquid", 1.0, 4, 0.004, false);
+  add_class(series, "rate/1x/20+/liquid", 1.0, 2, 0.05, false);
+  const dorq::VolatilityFit fit = dorq::fit_volatility(series, configured);
+  CHECK(fit.series == 86);
+  CHECK(fit.test_series == 40);
+  CHECK(fit.table_kept);
+  CHECK(fit.classes_kept);
+  CHECK(fit.error_table <= fit.error_before);
+  CHECK(fit.error_classes < 0.5 * fit.error_table);
+  CHECK(fit.classes.at("equity/1x/20+/liquid").volatility == doctest::Approx(0.02).epsilon(0.1));
+  CHECK(fit.classes.at("etf/1x/20+/liquid").volatility == doctest::Approx(0.008).epsilon(0.1));
+  // Few series: between their own and the table's.
+  const double few = fit.classes.at("fund/1x/20+/liquid").volatility;
+  CHECK(few > 0.0036);
+  CHECK(few < fit.levels[3]);
+  CHECK_FALSE(fit.classes.contains("rate/1x/20+/liquid"));  // two series are no class
+  // No series at this level or thin: as configured.
+  CHECK(fit.levels[0] == doctest::Approx(configured.class_volatility[0]).epsilon(0.6));
+  CHECK(fit.thin == doctest::Approx(configured.thin_volatility));
+}
+
+TEST_CASE("DE-32: fit_volatility keeps what the held-out series speak for") {
+  const dorq::PriceModel configured;
+  CHECK(dorq::fit_volatility({}, configured).levels == configured.class_volatility);
+  // The held-out series move as configured, and the training series five times that.
+  std::vector<dorq::SeriesVolatility> series;
+  add_class(series, "equity/1x/20+/liquid", 1.0, 30, 5.0 * configured.class_volatility[3], false);
+  add_class(series, "etf/1x/20+/liquid", 1.0, 20, configured.class_volatility[3], false);
+  for (std::size_t i = 30; i < series.size(); ++i) {
+    series[i].test = true;
+    series[i].price_class = "equity/1x/20+/liquid";
+  }
+  const dorq::VolatilityFit fit = dorq::fit_volatility(series, configured);
+  CHECK_FALSE(fit.table_kept);
+  CHECK_FALSE(fit.classes_kept);
+  CHECK(fit.levels == configured.class_volatility);
+}
+
+TEST_CASE("DE-32: a fit's constants of [price.model] go in the table the classes write") {
+  dorq::ConstantsReport report;
+  report.kept = true;
+  dorq::ConstantMove move;
+  move.section = "price.model";
+  move.key = "volatility_decay";
+  move.after = 0.9;
+  report.moves.push_back(move);
+  move.key = "thin_volatility";
+  report.moves.push_back(move);
+  move.section = "price.model.volume";
+  move.key = "spike_screen";
+  report.moves.push_back(move);
+  CHECK(dorq::constant_lines(report, "price.model", "thin_volatility") ==
+        "volatility_decay = 0.9\n");
+  const std::string rest = dorq::constants_toml(report, "price.model");
+  CHECK_FALSE(contains(rest, "\n[price.model]\n"));
+  CHECK(contains(rest, "[price.model.volume]\nspike_screen = 0.9\n"));
+  CHECK(contains(dorq::constants_toml(report), "[price.model]\nvolatility_decay = 0.9\n"));
+}
+
+TEST_CASE("DE-32: --no-classes fits one set, and few labels give a class no jumps") {
+  const TempDir dir;
+  const Universe u = universe();
+  write_file(dir.path() / "bars.csv", u.bars);
+  write_file(dir.path() / "labels.jsonl", u.labels);
+  write_file(dir.path() / "dorq.toml", "[profiles.few]\nmatch = { series = [\"S0\"] }\n");
+  const std::string bars = (dir.path() / "bars.csv").string();
+  const std::string labels = (dir.path() / "labels.jsonl").string();
+  const auto fit = [&](bool classes) {
+    const Result r =
+        classes ? run_in(dir.path(),
+                         {"calibrate", bars.c_str(), "--labels", labels.c_str(), "--threads", "2"})
+                : run_in(dir.path(),
+                         {"calibrate", bars.c_str(), "--labels", labels.c_str(), "--no-classes"});
+    INFO(r.err);
+    CHECK(r.status == 0);
+    return r.out;
+  };
+  const std::string with = fit(true);
+  CHECK(contains(with, "class volatilities: 8 series"));
+  CHECK(contains(with, "class jumps: none"));
+  CHECK(contains(with, "profile few: 2 observations, too few for priors of its own"));
+  CHECK_FALSE(contains(with, "[profiles."));
+  CHECK_FALSE(contains(with, "jump_prob = 0.0\n"));
+  CHECK_NOTHROW((void)dorq::parse_config(with, "fit.toml", false));
+  const std::string without = fit(false);
+  CHECK(contains(without, "[priors]"));
+  CHECK_FALSE(contains(without, "class"));
 }

@@ -120,6 +120,11 @@ seam_tail_prob = 0.05 # where the bars change source (a source column), a move's
 source_seam_bf = 30   # a change of source: for a segment, scale or short bad print, against a real move
 source_era_bf = 10    # and where a later seam undoes the move: for a segment or scale
 
+[price.classes."etf/3x/20+/liquid"]  # one class of series (below); no class is set by default
+volatility = 0.04     # a day's, before the series' own returns
+jump_prob = 0.05
+jump_scale = 4
+
 [priors]              # each explanation's prior weight for a scored bar
 market_move = 0.9
 bad_print = 0.05
@@ -268,8 +273,9 @@ file that includes itself, is an error. This is how a calibration from
 
 A profile applies settings to the series it matches. It can match on
 `kind = "ohlcv" | "point" | "statements"`, on a list of series ids, and on the
-fields of a `--meta` file: `asset_type`, `nav_priced`, `exchange`, `peer_group` and
-`sector` (each a value or a list, but `nav_priced`, which is true or false;
+fields of a `--meta` file: `asset_type`, `nav_priced`, `exchange`, `peer_group`,
+`sector` and `leverage` (each a value or a list, but `nav_priced`, which is true or false;
+`leverage` is a number, sign and all, and an empty one matches nothing;
 `asset_type` and `sector` are matched ignoring case and spaces). Every key given must
 hold, and a key on a metadata field never holds for a series the file does not
 list. A profile with no `match` table applies to every series.
@@ -313,6 +319,30 @@ must sum to less than 0.95 with the ones it leaves alone. The run-wide coverage 
 set per profile. When two
 profiles match the same series, they are applied in name order, so where they
 disagree the later name wins.
+
+A profile in an included file and one of the same name in the including file are one
+profile (since 0.29.0): the including file's keys replace the included ones, and its
+`match` table, if it has one, replaces the included one whole. This is how the priors
+`dorq calibrate` fits for a profile join the profile you wrote.
+
+## Classes of series
+
+`[price.classes]` holds what the price model knows of one class of series (since 0.29.0,
+DE-32). `dorq calibrate` writes it ([calibration.md](calibration.md#classes-and-profiles)).
+A class's name has four parts:
+
+| Part | Values | From |
+|---|---|---|
+| asset type | as in `--meta`, in lower case; `unknown` without one | `--meta` |
+| leverage | `1x`, `2x` (over 1, to 2), `3x` (over 2), by size: −2 is `2x` | `--meta`; none is `1x` |
+| price | `<1`, `<5`, `<20`, `20+` | the series' median price |
+| dollar volume | `thin` (under 100,000 a day), `liquid` | the series' medians; `liquid` without volume |
+
+A key left out is the global setting: `volatility` is then `[price.model]`'s table times
+the size of the leverage. A `jump_prob`, `jump_scale`, `class_volatility` or
+`thin_volatility` set later (by the including file, or by a profile) replaces the classes'
+own too. A profile's `[profiles.NAME.price.classes]` goes over both. Classes apply to
+prices, not to series judged by differences (rates that cross zero).
 
 
 ## Command-line options

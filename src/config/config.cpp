@@ -25,6 +25,11 @@
 namespace dorq {
 namespace {
 
+// The parts of a price class's name (DE-32), after the asset type.
+constexpr std::array<std::string_view, 3> kLeverageClasses = {"1x", "2x", "3x"};
+constexpr std::array<std::string_view, 4> kPriceLevels = {"<1", "<5", "<20", "20+"};
+constexpr std::array<std::string_view, 2> kVolumeClasses = {"thin", "liquid"};
+
 namespace fs = std::filesystem;
 
 [[noreturn]] void fail(const std::string& where, const toml::node& node, const std::string& what) {
@@ -239,9 +244,15 @@ ConstantsPatch read_constants(const toml::table& table, const std::string& where
   return patch;
 }
 
+// The constants one table sets, over those an included file's set.
+void merge_constants(ConstantsPatch& patch, const ConstantsPatch& over) {
+  for (const auto& [name, values] : over) {
+    patch[name] = values;
+  }
+}
+
 IntegrityPatch read_integrity(const toml::table& table, const std::string& where,
-                              const std::string& prefix) {
-  IntegrityPatch patch;
+                              const std::string& prefix, IntegrityPatch patch) {
   for (const auto& [key_node, node] : table) {
     const std::string_view key = key_node.str();
     const std::string path = key_path(prefix, key);
@@ -277,8 +288,7 @@ IntegrityPatch read_integrity(const toml::table& table, const std::string& where
 // Reads [coverage] keys. The run-report and cohort keys are global; a profile
 // passing `global` = nullptr may not set them.
 CoveragePatch read_coverage(const toml::table& table, const std::string& where,
-                            const std::string& prefix, Config* global) {
-  CoveragePatch patch;
+                            const std::string& prefix, Config* global, CoveragePatch patch) {
   for (const auto& [key_node, node] : table) {
     const std::string_view key = key_node.str();
     const std::string path = key_path(prefix, key);
@@ -307,7 +317,8 @@ CoveragePatch read_coverage(const toml::table& table, const std::string& where,
     } else if (key == "publication_lag") {
       patch.publication_lag = read_int(node, where, path, 0, 100);
     } else if (key == "model") {
-      patch.model = read_constants<CoverageModels>(read_table(node, where, path), where, path);
+      merge_constants(patch.model,
+                      read_constants<CoverageModels>(read_table(node, where, path), where, path));
     } else if (global != nullptr && key == "cohort_model") {
       apply_constants(read_constants<CohortModels>(read_table(node, where, path), where, path),
                       global->cohort.model);
@@ -346,6 +357,34 @@ CoveragePatch read_coverage(const toml::table& table, const std::string& where,
     }
   }
   return patch;
+}
+
+// Reads [price.classes] (DE-32): by class, over an included file's.
+void read_price_classes(const toml::table& table, const std::string& where,
+                        const std::string& prefix, PriceClasses& classes) {
+  for (const auto& [name_node, class_node] : table) {
+    const std::string name{name_node.str()};
+    const std::string path = key_path(prefix, name);
+    if (!is_price_class_name(name)) {
+      fail(where, class_node,
+           "\"" + path +
+               "\" is not a class: ASSET_TYPE/LEVERAGE/PRICE/VOLUME, as etf/3x/20+/liquid "
+               "(doc/configuration.md)");
+    }
+    PriceClass& cls = classes[name];
+    for (const auto& [key_node, node] : read_table(class_node, where, path)) {
+      const std::string key_name = key_path(path, key_node.str());
+      if (key_node.str() == "volatility") {
+        cls.volatility = read_double(node, where, key_name, 1e-6, 10.0);
+      } else if (key_node.str() == "jump_prob") {
+        cls.jump_prob = read_double(node, where, key_name, 1e-6, 0.5);
+      } else if (key_node.str() == "jump_scale") {
+        cls.jump_scale = read_double(node, where, key_name, 1.0, 1000.0);
+      } else {
+        fail(where, node, "unknown key \"" + key_name + "\"");
+      }
+    }
+  }
 }
 
 // Reads [price] keys.
@@ -426,7 +465,10 @@ void read_price(const toml::table& table, const std::string& where, const std::s
     } else if (key == "source_era_bf") {
       patch.source_era_bf = read_double(node, where, path, 1e-6, 1e6);
     } else if (key == "model") {
-      patch.model = read_constants<PriceModels>(read_table(node, where, path), where, path);
+      merge_constants(patch.model,
+                      read_constants<PriceModels>(read_table(node, where, path), where, path));
+    } else if (key == "classes") {
+      read_price_classes(read_table(node, where, path), where, path, patch.classes);
     } else {
       fail(where, node, "unknown key \"" + path + "\"");
     }
@@ -493,14 +535,40 @@ void read_priors(const toml::table& table, const std::string& where, const std::
 void read_statements(const toml::table& table, const std::string& where, const std::string& prefix,
                      StatementSettings& settings, StatementPatch* patch);
 
-Profile read_profile(std::string name, const toml::table& table, const std::string& where) {
-  Profile profile;
-  profile.name = std::move(name);
+// One leverage, or a list of them.
+std::vector<double> read_leverage(const toml::node& node, const std::string& where,
+                                  const std::string& path) {
+  const auto* array = node.as_array();
+  if (array == nullptr) {
+    return {read_double(node, where, path, -100.0, 100.0)};
+  }
+  std::vector<double> out;
+  for (const toml::node& item : *array) {
+    out.push_back(read_double(item, where, path, -100.0, 100.0));
+  }
+  return out;
+}
+
+// A match table replaces an included one whole.
+void clear_match(Profile& profile) {
+  profile.match_kind.reset();
+  profile.match_nav_priced.reset();
+  for (auto* list : {&profile.match_series, &profile.match_asset_type, &profile.match_exchange,
+                     &profile.match_peer_group, &profile.match_sector}) {
+    list->clear();
+  }
+  profile.match_leverage.clear();
+}
+
+// Reads a profile's table into `profile`: a new one, or an included file's of the same
+// name, whose keys these replace.
+void read_profile(Profile& profile, const toml::table& table, const std::string& where) {
   const std::string prefix = "profiles." + profile.name;
   for (const auto& [key_node, node] : table) {
     const std::string_view key = key_node.str();
     const std::string path = key_path(prefix, key);
     if (key == "match") {
+      clear_match(profile);
       for (const auto& [match_key_node, match_node] : read_table(node, where, path)) {
         const std::string_view match_key = match_key_node.str();
         const std::string match_path = key_path(path, match_key);
@@ -534,11 +602,13 @@ Profile read_profile(std::string name, const toml::table& table, const std::stri
           for (std::string& sector : profile.match_sector) {
             sector = normalize_name(sector);
           }
+        } else if (match_key == "leverage") {
+          profile.match_leverage = read_leverage(match_node, where, match_path);
         } else {
           fail(where, match_node,
                "unknown key \"" + match_path +
                    "\" (a profile matches on kind, series, asset_type, nav_priced, exchange, "
-                   "peer_group or sector)");
+                   "peer_group, sector or leverage)");
         }
       }
     } else if (key == "select") {
@@ -546,9 +616,11 @@ Profile read_profile(std::string name, const toml::table& table, const std::stri
     } else if (key == "ignore") {
       profile.ignore = read_string_list(node, where, path);
     } else if (key == "integrity") {
-      profile.integrity = read_integrity(read_table(node, where, path), where, path);
+      profile.integrity =
+          read_integrity(read_table(node, where, path), where, path, profile.integrity);
     } else if (key == "coverage") {
-      profile.coverage = read_coverage(read_table(node, where, path), where, path, nullptr);
+      profile.coverage = read_coverage(read_table(node, where, path), where, path, nullptr,
+                                       std::move(profile.coverage));
     } else if (key == "price") {
       read_price(read_table(node, where, path), where, path, profile.price);
     } else if (key == "priors") {
@@ -560,7 +632,6 @@ Profile read_profile(std::string name, const toml::table& table, const std::stri
       fail(where, node, "unknown key \"" + path + "\"");
     }
   }
-  return profile;
 }
 
 void read_severity(const toml::table& table, const toml::node& node, const std::string& where,
@@ -949,7 +1020,7 @@ void read_statements(const toml::table& table, const std::string& where, const s
           read_constants<StatementModels>(read_table(node, where, path), where, path);
       apply_constants(model, settings.model);
       if (patch != nullptr) {
-        patch->model = model;
+        merge_constants(patch->model, model);
       }
     } else if (key == "calibration" && patch == nullptr) {
       read_statement_calibration(read_table(node, where, path), where, settings.calibration);
@@ -1014,9 +1085,10 @@ void read_root(const toml::table& root, const std::string& where, Config& config
         config.columns.emplace_back(*field, read_string(column_node, where, path));
       }
     } else if (key == "integrity") {
-      read_integrity(read_table(node, where, key), where, key).apply_to(config.integrity);
+      read_integrity(read_table(node, where, key), where, key, {}).apply_to(config.integrity);
     } else if (key == "coverage") {
-      read_coverage(read_table(node, where, key), where, key, &config).apply_to(config.coverage);
+      read_coverage(read_table(node, where, key), where, key, &config, {})
+          .apply_to(config.coverage);
     } else if (key == "price") {
       PricePatch patch;
       read_price(read_table(node, where, key), where, key, patch);
@@ -1040,8 +1112,15 @@ void read_root(const toml::table& root, const std::string& where, Config& config
     } else if (key == "profiles") {
       for (const auto& [name_node, profile_node] : read_table(node, where, key)) {
         const std::string name{name_node.str()};
-        config.profiles.push_back(
-            read_profile(name, read_table(profile_node, where, key_path(key, name)), where));
+        // By name: a file's profile sets its keys over an included file's of that name
+        // (DE-32), as the fitted priors `dorq calibrate` writes for one.
+        auto it = std::find_if(config.profiles.begin(), config.profiles.end(),
+                               [&name](const Profile& p) { return p.name == name; });
+        if (it == config.profiles.end()) {
+          it = config.profiles.emplace(config.profiles.end());
+          it->name = name;
+        }
+        read_profile(*it, read_table(profile_node, where, key_path(key, name)), where);
       }
       std::sort(config.profiles.begin(), config.profiles.end(),
                 [](const Profile& a, const Profile& b) { return a.name < b.name; });
@@ -1359,6 +1438,21 @@ void append_price_patch(std::string& out, const PricePatch& patch) {
   append_number(out, "seam_tail_prob", patch.seam_tail_prob);
   append_number(out, "source_seam_bf", patch.source_seam_bf);
   append_number(out, "source_era_bf", patch.source_era_bf);
+}
+
+void append_price_classes(std::string& out, const std::string& section,
+                          const PriceClasses& classes) {
+  for (const auto& [name, cls] : classes) {
+    if (cls == PriceClass{}) {
+      continue;
+    }
+    out += "\n[" + section;
+    out += "." + toml_key(name);
+    out += "]\n";
+    append_number(out, "volatility", cls.volatility);
+    append_number(out, "jump_prob", cls.jump_prob);
+    append_number(out, "jump_scale", cls.jump_scale);
+  }
 }
 
 void append_priors_patch(std::string& out, const PricePatch& patch) {
@@ -1778,6 +1872,24 @@ void PricePatch::apply_to(PriceSettings& settings) const {
   set(settings.source_seam_bf, source_seam_bf);
   set(settings.source_era_bf, source_era_bf);
   apply_constants(model, settings.model);
+  const bool volatility = model.contains("class_volatility") || model.contains("thin_volatility");
+  for (auto& [name, cls] : settings.classes) {
+    if (jump_prob) {
+      cls.jump_prob.reset();
+    }
+    if (jump_scale) {
+      cls.jump_scale.reset();
+    }
+    if (volatility) {
+      cls.volatility.reset();
+    }
+  }
+  for (const auto& [name, cls] : classes) {
+    PriceClass& target = settings.classes[name];
+    target.volatility = cls.volatility ? cls.volatility : target.volatility;
+    target.jump_prob = cls.jump_prob ? cls.jump_prob : target.jump_prob;
+    target.jump_scale = cls.jump_scale ? cls.jump_scale : target.jump_scale;
+  }
 }
 
 void StatementPatch::apply_to(StatementSettings& settings) const {
@@ -2153,6 +2265,46 @@ bool StatementCalibration::empty() const noexcept {
          codes.empty();
 }
 
+std::size_t price_level(double median_price) noexcept {
+  std::size_t level = 0;
+  for (const double top : {1.0, 5.0, 20.0}) {
+    level += median_price < top ? 0U : 1U;
+  }
+  return level;
+}
+
+std::string price_class_name(std::string_view asset_type, double leverage, double median_price,
+                             double median_dollar_volume) {
+  std::string out{asset_type.empty() ? std::string_view{"unknown"} : asset_type};
+  const double size = std::fabs(leverage);
+  out += "/";
+  std::size_t multiple = 0;
+  for (const double top : {1.0, 2.0}) {
+    multiple += size > top ? 1U : 0U;
+  }
+  out += kLeverageClasses.at(multiple);
+  out += "/";
+  out += kPriceLevels.at(price_level(median_price));
+  out += "/";
+  out +=
+      median_dollar_volume < PriceModel::kThinDollarVolume ? kVolumeClasses[0] : kVolumeClasses[1];
+  return out;
+}
+
+bool is_price_class_name(std::string_view name) {
+  const auto last = [&name](const auto& parts) {
+    const std::size_t slash = name.rfind('/');
+    if (slash == std::string_view::npos ||
+        std::find(parts.begin(), parts.end(), name.substr(slash + 1)) == parts.end()) {
+      return false;
+    }
+    name = name.substr(0, slash);
+    return true;
+  };
+  return last(kVolumeClasses) && last(kPriceLevels) && last(kLeverageClasses) && !name.empty() &&
+         name == normalize_name(name);
+}
+
 bool Profile::matches(const Series& series, const SeriesMeta* meta) const {
   if (match_kind && *match_kind != series.kind) {
     return false;
@@ -2172,7 +2324,10 @@ bool Profile::matches(const Series& series, const SeriesMeta* meta) const {
   return listed(match_asset_type, meta->asset_type) &&
          (!match_nav_priced || meta->nav_priced == match_nav_priced) &&
          listed(match_exchange, meta->exchange) && listed(match_peer_group, meta->peer_group) &&
-         listed(match_sector, normalize_name(meta->sector));
+         listed(match_sector, normalize_name(meta->sector)) &&
+         (match_leverage.empty() ||
+          (meta->leverage && std::find(match_leverage.begin(), match_leverage.end(),
+                                       *meta->leverage) != match_leverage.end()));
 }
 
 std::optional<fs::path> discover_config(const fs::path& start) {
@@ -2341,6 +2496,37 @@ Config load_config(const fs::path& path) {
 
 namespace {
 
+void append_match(std::string& out, const std::string& section, const Profile& profile) {
+  out += "\n[" + section + ".match]\n";
+  if (profile.match_kind) {
+    out += "kind = \"" + std::string{to_string(*profile.match_kind)} + "\"\n";
+  }
+  const auto match_list = [&out](std::string_view key, const std::vector<std::string>& list) {
+    if (!list.empty()) {
+      out += key;
+      out += " = ";
+      append_toml_list(out, list);
+      out += "\n";
+    }
+  };
+  match_list("series", profile.match_series);
+  match_list("asset_type", profile.match_asset_type);
+  if (profile.match_nav_priced) {
+    out += std::string{"nav_priced = "} + (*profile.match_nav_priced ? "true" : "false") + "\n";
+  }
+  match_list("exchange", profile.match_exchange);
+  match_list("peer_group", profile.match_peer_group);
+  match_list("sector", profile.match_sector);
+  if (!profile.match_leverage.empty()) {
+    out += "leverage = [";
+    for (std::size_t i = 0; i < profile.match_leverage.size(); ++i) {
+      out += i == 0 ? "" : ", ";
+      out += format_number(profile.match_leverage[i]);
+    }
+    out += "]\n";
+  }
+}
+
 std::string render(const Config& config, bool all_sections) {
   std::string out;
   out += "select = ";
@@ -2432,6 +2618,7 @@ std::string render(const Config& config, bool all_sections) {
   append_price_patch(out, price);
   append_constants<PriceModels>(out, "price.model",
                                 constants_patch(config.price.model, {}, all_sections));
+  append_price_classes(out, "price.classes", config.price.classes);
   out += "\n[priors]\n";
   append_priors_patch(out, price);
 
@@ -2500,26 +2687,7 @@ std::string render(const Config& config, bool all_sections) {
     out += "\nignore = ";
     append_toml_list(out, profile.ignore);
     out += "\n";
-    out += "\n[" + section + ".match]\n";
-    if (profile.match_kind) {
-      out += "kind = \"" + std::string{to_string(*profile.match_kind)} + "\"\n";
-    }
-    const auto match_list = [&out](std::string_view key, const std::vector<std::string>& list) {
-      if (!list.empty()) {
-        out += key;
-        out += " = ";
-        append_toml_list(out, list);
-        out += "\n";
-      }
-    };
-    match_list("series", profile.match_series);
-    match_list("asset_type", profile.match_asset_type);
-    if (profile.match_nav_priced) {
-      out += std::string{"nav_priced = "} + (*profile.match_nav_priced ? "true" : "false") + "\n";
-    }
-    match_list("exchange", profile.match_exchange);
-    match_list("peer_group", profile.match_peer_group);
-    match_list("sector", profile.match_sector);
+    append_match(out, section, profile);
     std::string integrity;
     append_integrity_patch(integrity, profile.integrity);
     if (!integrity.empty()) {
@@ -2546,6 +2714,7 @@ std::string render(const Config& config, bool all_sections) {
       out += price_keys;
     }
     append_constants<PriceModels>(out, section + ".price.model", profile.price.model);
+    append_price_classes(out, section + ".price.classes", profile.price.classes);
     std::string priors;
     append_priors_patch(priors, profile.price);
     if (!priors.empty()) {
@@ -2562,6 +2731,18 @@ std::string render(const Config& config, bool all_sections) {
 }  // namespace
 
 std::string to_toml(const Config& config) { return render(config, true); }
+
+std::string profile_match_toml(const Profile& profile) {
+  std::string out;
+  append_match(out, "profiles." + toml_key(profile.name), profile);
+  return out;
+}
+
+std::string profile_priors_toml(const std::string& name, const PricePatch& patch) {
+  std::string out = "\n[profiles." + toml_key(name) + ".priors]\n";
+  append_priors_patch(out, patch);
+  return out;
+}
 
 StatementSettings statements_for(const Config& config, const Series& series,
                                  const SeriesMeta* meta) {

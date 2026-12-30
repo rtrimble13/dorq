@@ -1824,13 +1824,22 @@ bool Scorer::era_before(const SplitFinding& finding) const {
 PriceAnalysis analyze_prices(const Series& series, const Calendar& calendar,
                              const PriceSettings& settings, const PriceContext& context) {
   PriceAnalysis out;
-  out.features = compute_price_features(series, calendar, settings, context.market);
+  out.features = compute_price_features(series, calendar, settings, context.market, context.cls);
   const std::size_t n = out.features.size();
   if (n < 2) {
     return out;
   }
   out.applicable = true;
-  const Scorer scorer(series, out.features, settings, context);
+  // The class's own jumps (DE-32), where [price.classes] has them.
+  std::optional<PriceSettings> own;
+  if (const auto it = settings.classes.find(out.features.price_class);
+      it != settings.classes.end() && (it->second.jump_prob || it->second.jump_scale)) {
+    own = settings;
+    own->jump_prob = it->second.jump_prob.value_or(settings.jump_prob);
+    own->jump_scale = it->second.jump_scale.value_or(settings.jump_scale);
+  }
+  const PriceSettings& used = own ? *own : settings;
+  const Scorer scorer(series, out.features, used, context);
   std::size_t skip_through = 0;  // returns explained by an earlier bad print
   for (std::size_t t = 1; t < n; ++t) {
     if (t <= skip_through || !scorer.screened(t)) {
@@ -1846,7 +1855,7 @@ PriceAnalysis analyze_prices(const Series& series, const Calendar& calendar,
     }
     out.findings.push_back(std::move(finding));
   }
-  pair_scale_eras(out.findings, settings);
+  pair_scale_eras(out.findings, used);
   out.split_findings = scorer.split_findings(out.findings);
   // A misdated split whose bars moved before its ex-date may be right, and the
   // sessions between it and the move stored at its post-split scale: a DQ202 era,

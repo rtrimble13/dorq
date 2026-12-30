@@ -1,0 +1,7 @@
+# The classes gate's profiles (tests/synth_classes_gate.cmake, DE-32): each has priors
+# of its own in the fit.
+[profiles.etfs]
+match = { asset_type = ["etf"] }
+
+[profiles.leveraged]
+match = { leverage = [3, -2] }

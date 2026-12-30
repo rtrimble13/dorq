@@ -19,7 +19,7 @@ constexpr int kBetaMaxGap = 5;
 // follows. The market return of a bar is the market's move between the two bars'
 // dates (on or before each).
 void remove_market(PriceFeatures& f, const Series& series, const MarketSeries& market,
-                   double own_scale, const PriceModel& model) {
+                   double own_scale, const PriceModel& model, double leverage) {
   const std::size_t n = f.size();
   f.market.assign(n, 0.0);
   f.beta.assign(n, 0.0);
@@ -51,7 +51,7 @@ void remove_market(PriceFeatures& f, const Series& series, const MarketSeries& m
     return;
   }
   const double prior = model.beta_weight * sxx / static_cast<double>(count);
-  const double own_beta = (sxy + prior * 1.0) / (sxx + prior);
+  const double own_beta = (sxy + prior * leverage) / (sxx + prior);
   // Discounted sums from the left (returns 1..i-1) and the right (i+1..n-1).
   std::vector<double> left_xy(n, 0.0);
   std::vector<double> left_xx(n, 0.0);
@@ -99,23 +99,16 @@ bool uses_log_scale(const Series& series, Transform transform) noexcept {
 
 double class_volatility(double median_price, double median_dollar_volume,
                         const PriceModel& model) noexcept {
-  const auto& levels = model.class_volatility;
-  double sigma = levels[3];
-  if (median_price < 1.0) {
-    sigma = levels[0];
-  } else if (median_price < 5.0) {
-    sigma = levels[1];
-  } else if (median_price < 20.0) {
-    sigma = levels[2];
-  }
-  if (std::isfinite(median_dollar_volume) && median_dollar_volume < 1e5) {
+  double sigma = model.class_volatility.at(price_level(median_price));
+  if (std::isfinite(median_dollar_volume) && median_dollar_volume < PriceModel::kThinDollarVolume) {
     sigma *= model.thin_volatility;
   }
   return sigma;
 }
 
 PriceFeatures compute_price_features(const Series& series, const Calendar& calendar,
-                                     const PriceSettings& settings, const MarketSeries* market) {
+                                     const PriceSettings& settings, const MarketSeries* market,
+                                     const SeriesClass& cls) {
   const PriceModel& model = settings.model.price;
   PriceFeatures f;
   f.log_scale = uses_log_scale(series, settings.transform);
@@ -160,7 +153,15 @@ PriceFeatures compute_price_features(const Series& series, const Calendar& calen
   f.median_price = stats::median(prices);
   f.median_volume =
       volumes.empty() ? std::numeric_limits<double>::quiet_NaN() : stats::median(volumes);
-  f.class_volatility = class_volatility(f.median_price, f.median_volume * f.median_price, model);
+  const double dollar_volume = f.median_volume * f.median_price;
+  f.class_volatility =
+      class_volatility(f.median_price, dollar_volume, model) * std::fabs(cls.leverage);
+  if (f.log_scale) {
+    f.price_class = price_class_name(cls.asset_type, cls.leverage, f.median_price, dollar_volume);
+    if (const auto it = settings.classes.find(f.price_class); it != settings.classes.end()) {
+      f.class_volatility = it->second.volatility.value_or(f.class_volatility);
+    }
+  }
 
   // Empirical Bayes within the series: its own robust scale (the MAD of its
   // returns per session), pulled toward the class by the class prior's weight.
@@ -175,7 +176,7 @@ PriceFeatures compute_price_features(const Series& series, const Calendar& calen
   scale_returns();
   double own = stats::mad(scaled);
   if (market != nullptr && f.log_scale) {
-    remove_market(f, series, *market, own, model);
+    remove_market(f, series, *market, own, model, cls.leverage);
     scale_returns();
     own = stats::mad(scaled);
   }
@@ -193,6 +194,7 @@ PriceFeatures compute_price_features(const Series& series, const Calendar& calen
     f.class_volatility = own > 0.0 ? own : 1e-3 * std::max(f.level, 1.0);
     f.error_scale = 0.3 * std::max(f.level, 20.0 * f.class_volatility);
   }
+  f.own_volatility = own;
   double variance = f.class_volatility * f.class_volatility;
   if (std::isfinite(own) && own > 0.0) {
     const auto count = static_cast<double>(scaled.size());

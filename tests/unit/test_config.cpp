@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
@@ -445,4 +446,130 @@ TEST_CASE("DE-35: doc/constants.md lists every constant, at its default") {
   CHECK(constants(documented) == constants(dorq::to_toml(Config{})));
   CHECK(dorq::config_hash(parse_config(documented, "constants.md", false)) ==
         dorq::config_hash(Config{}));
+}
+
+TEST_CASE("DE-32: a price class's name") {
+  CHECK(dorq::price_class_name("etf", 3.0, 45.0, 1e7) == "etf/3x/20+/liquid");
+  CHECK(dorq::price_class_name("etf", -2.0, 12.0, 1e7) == "etf/2x/<20/liquid");
+  CHECK(dorq::price_class_name("", 1.0, 0.4, 2e4) == "unknown/1x/<1/thin");
+  // Half the index is no leverage; more than twice is the last class.
+  CHECK(dorq::price_class_name("etf", 0.5, 4.0, 1e7) == "etf/1x/<5/liquid");
+  CHECK(dorq::price_class_name("etf", 5.0, 4.0, 1e7) == "etf/3x/<5/liquid");
+  // Without volume there is nothing to call it thin by.
+  CHECK(dorq::price_class_name("fund", 1.0, 25.0, std::numeric_limits<double>::quiet_NaN()) ==
+        "fund/1x/20+/liquid");
+  for (const char* name : {"etf/3x/20+/liquid", "unknown/1x/<1/thin", "a/b/1x/<5/thin"}) {
+    CHECK(dorq::is_price_class_name(name));
+  }
+  for (const char* name : {"etf", "etf/4x/20+/liquid", "/1x/20+/liquid", "ETF/1x/20+/liquid",
+                           "etf/1x/20+/deep", "etf/1x/<9/thin"}) {
+    CHECK_FALSE(dorq::is_price_class_name(name));
+  }
+}
+
+TEST_CASE("DE-32: [price.classes] is read, checked, rendered and hashed") {
+  const Config config = parse_config(
+      "[price.classes.\"etf/3x/20+/liquid\"]\nvolatility = 0.05\njump_prob = 0.1\n"
+      "[price.classes.\"equity/1x/<1/thin\"]\njump_scale = 6\n",
+      "t.toml", false);
+  REQUIRE(config.price.classes.size() == 2);
+  const dorq::PriceClass& leveraged = config.price.classes.at("etf/3x/20+/liquid");
+  CHECK(leveraged.volatility == 0.05);
+  CHECK(leveraged.jump_prob == 0.1);
+  CHECK_FALSE(leveraged.jump_scale.has_value());
+  CHECK(config.price.classes.at("equity/1x/<1/thin").jump_scale == 6.0);
+  // config show writes them back as they are, and they are part of the hash.
+  const Config again = parse_config(dorq::to_toml(config), "t.toml", false);
+  CHECK(again.price.classes == config.price.classes);
+  CHECK(dorq::config_hash(again) == dorq::config_hash(config));
+  CHECK(dorq::config_hash(config) != dorq::config_hash(Config{}));
+  CHECK_FALSE(contains(dorq::to_toml(Config{}), "classes"));
+
+  for (const char* text : {"[price.classes.etf]\njump_prob = 0.1\n",
+                           "[price.classes.\"etf/3x/20+/liquid\"]\njump_prob = 0.9\n",
+                           "[price.classes.\"etf/3x/20+/liquid\"]\nvolatility = 0\n",
+                           "[price.classes.\"etf/3x/20+/liquid\"]\nratio_tolerance = 0.1\n"}) {
+    CAPTURE(text);
+    CHECK_THROWS_AS((void)parse_config(text, "t.toml", false), ConfigError);
+  }
+}
+
+TEST_CASE("DE-32: a setting over the classes' replaces them, but for its own classes") {
+  const char* const base =
+      "[price.classes.\"etf/3x/20+/liquid\"]\nvolatility = 0.05\njump_prob = 0.1\njump_scale = 6\n";
+  const Config config = parse_config(std::string{base} +
+                                         "[profiles.jumps]\nmatch = { leverage = 3 }\n"
+                                         "price = { jump_prob = 0.2 }\n"
+                                         "[profiles.table.price.model]\nthin_volatility = 2\n"
+                                         "[profiles.own.price]\njump_scale = 9\n"
+                                         "[profiles.own.price.classes.\"etf/3x/20+/liquid\"]\n"
+                                         "jump_scale = 7\n",
+                                     "t.toml", false);
+  REQUIRE(config.profiles.size() == 3);
+  const auto with = [&config](const char* name) {
+    dorq::PriceSettings settings = config.price;
+    for (const dorq::Profile& p : config.profiles) {
+      if (p.name == name) {
+        p.price.apply_to(settings);
+      }
+    }
+    return settings.classes.at("etf/3x/20+/liquid");
+  };
+  CHECK(with("jumps") == dorq::PriceClass{0.05, std::nullopt, 6.0});
+  CHECK(with("table") == dorq::PriceClass{std::nullopt, 0.1, 6.0});
+  CHECK(with("own") == dorq::PriceClass{0.05, 0.1, 7.0});
+}
+
+TEST_CASE("DE-32: a profile matches on the leverage, sign and all") {
+  const Config config = parse_config(
+      "[profiles.geared]\nmatch = { leverage = [2, 3] }\n"
+      "[profiles.inverse]\nmatch = { leverage = -1 }\n",
+      "t.toml", false);
+  dorq::Series series;
+  series.id = "A";
+  const auto matched = [&](std::optional<double> leverage) {
+    dorq::SeriesMeta meta;
+    meta.leverage = leverage;
+    std::string out;
+    for (const dorq::Profile& p : config.profiles) {
+      CHECK(p.matches_on_meta());
+      CHECK_FALSE(p.matches(series, nullptr));
+      out += p.matches(series, &meta) ? p.name : "";
+    }
+    return out;
+  };
+  CHECK(matched(3.0) == "geared");
+  CHECK(matched(-1.0) == "inverse");
+  CHECK(matched(1.0).empty());
+  CHECK(matched(std::nullopt).empty());  // unset is not 1
+  const Config again = parse_config(dorq::to_toml(config), "t.toml", false);
+  CHECK(again.profiles.at(0).match_leverage == std::vector<double>{2.0, 3.0});
+  CHECK_THROWS_AS(
+      (void)parse_config("[profiles.a]\nmatch = { leverage = \"3x\" }\n", "t.toml", false),
+      ConfigError);
+}
+
+TEST_CASE("DE-32: a profile's keys go over an included file's profile of the same name") {
+  const dorq::test::TempDir dir;
+  dorq::test::write_file(dir.path() / "fit.toml",
+                         "[profiles.etfs.match]\nasset_type = [\"etf\"]\nnav_priced = false\n"
+                         "[profiles.etfs.priors]\nbad_print = 0.001\nbad_close = 0.002\n"
+                         "[profiles.funds.match]\nasset_type = [\"fund\"]\n");
+  dorq::test::write_file(dir.path() / "dorq.toml",
+                         "include = \"fit.toml\"\n[profiles.new.match]\nleverage = 3\n"
+                         "[profiles.etfs]\nignore = [\"DQ206\"]\n"
+                         "match = { exchange = \"ARCX\" }\npriors = { bad_close = 0.003 }\n");
+  const Config config = dorq::load_config(dir.path() / "dorq.toml");
+  REQUIRE(config.profiles.size() == 3);
+  const dorq::Profile& etfs = config.profiles[0];  // in the place it was first named
+  CHECK(etfs.name == "etfs");
+  CHECK(etfs.price.bad_print == 0.001);
+  CHECK(etfs.price.bad_close == 0.003);
+  CHECK(etfs.ignore == std::vector<std::string>{"DQ206"});
+  // A match table replaces the included one whole.
+  CHECK(etfs.match_asset_type.empty());
+  CHECK_FALSE(etfs.match_nav_priced.has_value());
+  CHECK(etfs.match_exchange.size() == 1);
+  CHECK(config.profiles[1].match_asset_type == std::vector<std::string>{"fund"});
+  CHECK(config.profiles[2].name == "new");
 }

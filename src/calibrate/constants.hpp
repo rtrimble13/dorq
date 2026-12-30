@@ -65,7 +65,13 @@ struct ConstantsReport {
                                             const ConstantsOptions& options);
 
 // The constants kept, as TOML tables, with the fit in comments.
-[[nodiscard]] std::string constants_toml(const ConstantsReport& report);
+// `without` is a table left out, for constant_lines to give its keys elsewhere.
+[[nodiscard]] std::string constants_toml(const ConstantsReport& report,
+                                         const std::string& without = {});
+
+// The constants kept of one table, a line each, but for the key `except`.
+[[nodiscard]] std::string constant_lines(const ConstantsReport& report, const std::string& section,
+                                         const std::string& except);
 
 // The fit summarised for people.
 [[nodiscard]] std::string constants_summary(const ConstantsReport& report);

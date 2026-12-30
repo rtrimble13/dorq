@@ -345,6 +345,24 @@ struct LifeColumns {
   int first_quarter = -1;
 };
 
+// "3", "-1" or "2x": a fund's daily multiple of its index (DE-32).
+void read_leverage(std::string_view text, SeriesMeta& meta,
+                   const std::function<void(const std::string&)>& note) {
+  const bool suffix = text.ends_with('x') || text.ends_with('X');
+  const ParsedNumber number = parse_number(suffix ? text.substr(0, text.size() - 1) : text);
+  if (number.status == ParsedNumber::Status::kMissing) {
+    return;
+  }
+  constexpr double kMost = 10.0;
+  if (number.status != ParsedNumber::Status::kOk || number.value == 0.0 ||
+      std::fabs(number.value) > kMost) {
+    note("leverage \"" + std::string{text} +
+         "\" is not a multiple between -10 and 10, other than 0; it is left unset");
+    return;
+  }
+  meta.leverage = number.value;
+}
+
 void read_life(Row fields, const LifeColumns& c, SeriesMeta& meta,
                const std::function<void(const std::string&)>& note) {
   std::string currency{cell(fields, c.currency)};
@@ -401,6 +419,7 @@ void read_meta(std::istream& in, const std::string& source, Context& context) {
   constexpr std::array<std::string_view, 2> kNav = {"navpriced", "nav"};
   constexpr std::array<std::string_view, 2> kTick = {"ticksize", "tick"};
   constexpr std::array<std::string_view, 2> kPeer = {"peergroup", "family"};
+  constexpr std::array<std::string_view, 2> kLeverage = {"leverage", "leveragefactor"};
   constexpr std::array<std::string_view, 3> kExchange = {"exchange", "exchangecode", "mic"};
   // fafnir's core.security and core.vendor_security names beside dorq's.
   constexpr std::array<std::string_view, 3> kCurrency = {"currency", "tradingcurrency",
@@ -422,6 +441,7 @@ void read_meta(std::istream& in, const std::string& source, Context& context) {
   int nav_col = -1;
   int tick_col = -1;
   int peer_col = -1;
+  int leverage_col = -1;
   int exchange_col = -1;
   int currency_col = -1;
   int first_col = -1;
@@ -443,6 +463,7 @@ void read_meta(std::istream& in, const std::string& source, Context& context) {
         nav_col = find_column(names, kNav);
         tick_col = find_column(names, kTick);
         peer_col = find_column(names, kPeer);
+        leverage_col = find_column(names, kLeverage);
         exchange_col = find_column(names, kExchange);
         currency_col = find_column(names, kCurrency);
         first_col = find_column(names, kFirstTrade);
@@ -495,6 +516,7 @@ void read_meta(std::istream& in, const std::string& source, Context& context) {
         } else {
           note(tick.problem + "; it is left unset");
         }
+        read_leverage(cell(fields, leverage_col), meta, note);
         meta.peer_group = std::string{cell(fields, peer_col)};
         meta.exchange = std::string{cell(fields, exchange_col)};
         read_life(fields,

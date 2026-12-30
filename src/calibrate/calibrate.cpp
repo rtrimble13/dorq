@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -231,6 +233,9 @@ class Collector {
       for (std::size_t i = next++; i < series_.size(); i = next++) {
         per_matched[i].assign(labels_->size(), 0);
         per_series[i] = observe(series_[i], hyper, priors, per_matched[i]);
+        for (Observation& o : per_series[i]) {
+          o.series = i;
+        }
       }
     };
     std::vector<std::thread> threads;
@@ -289,6 +294,7 @@ class Collector {
                         .tick_size = meta != nullptr ? meta->tick_size : std::nullopt,
                         .market = context_.market ? &context_.market.value() : nullptr,
                         .nav_priced = meta != nullptr && meta->nav_priced.value_or(false),
+                        .cls = series_class(meta),
                         .trade_size = settings.trade_size});
     const bool test = is_held_out(s.id, options_.holdout);
     for (const PriceFinding& finding : analysis.findings) {
@@ -404,7 +410,7 @@ struct Objective {
 };
 
 Objective objective(const std::vector<Observation>& obs, const Weights& w, const Weights& w0,
-                    bool test, Weights* gradient) {
+                    bool test, Weights* gradient, double spread = kPriorSpread) {
   Objective out;
   for (const Observation& o : obs) {
     if (o.test != test) {
@@ -421,9 +427,9 @@ Objective objective(const std::vector<Observation>& obs, const Weights& w, const
   for (std::size_t h = 0; h < kCount; ++h) {
     if (w0.at(h) > kNegInf) {
       const double d = w.at(h) - w0.at(h);
-      out.value -= d * d / (2.0 * kPriorSpread * kPriorSpread);
+      out.value -= d * d / (2.0 * spread * spread);
       if (gradient != nullptr) {
-        gradient->at(h) -= d / (kPriorSpread * kPriorSpread);
+        gradient->at(h) -= d / (spread * spread);
       }
     }
   }
@@ -439,14 +445,15 @@ Weights log_weights(const PricePriors& priors) {
 }
 
 // Gradient ascent with backtracking from w0, on the training observations.
-Weights fit_weights(const std::vector<Observation>& obs, const Weights& w0) {
+Weights fit_weights(const std::vector<Observation>& obs, const Weights& w0,
+                    double spread = kPriorSpread) {
   constexpr int kIterations = 400;
   Weights w = w0;
   double step = 0.5;
-  double current = objective(obs, w, w0, false, nullptr).value;
+  double current = objective(obs, w, w0, false, nullptr, spread).value;
   for (int it = 0; it < kIterations && step > 1e-8; ++it) {
     Weights gradient{};
-    static_cast<void>(objective(obs, w, w0, false, &gradient));
+    static_cast<void>(objective(obs, w, w0, false, &gradient, spread));
     double norm = 0.0;
     for (const double g : gradient) {
       norm += g * g;
@@ -461,7 +468,7 @@ Weights fit_weights(const std::vector<Observation>& obs, const Weights& w0) {
         trial.at(h) += step * gradient.at(h) / norm;
       }
     }
-    const double value = objective(obs, trial, w0, false, nullptr).value;
+    const double value = objective(obs, trial, w0, false, nullptr, spread).value;
     if (value > current) {
       w = trial;
       current = value;
@@ -473,12 +480,10 @@ Weights fit_weights(const std::vector<Observation>& obs, const Weights& w0) {
   return w;
 }
 
-Fit evaluate(const std::vector<Observation>& obs, const Weights& w, const Weights& w0,
-             const Hyper& hyper, const PricePriors& base) {
-  Fit fit;
-  // Priors as weights summing to 1 over the seven hypotheses every bar may have;
-  // explained_split, explained_dividend and pending_distribution, which need
-  // context, on the same scale.
+// The priors log weights stand for: as weights summing to 1 over the seven hypotheses
+// every bar may have; explained_split, explained_dividend and pending_distribution,
+// which need context, on the same scale.
+PricePriors priors_from(const Weights& w, const PricePriors& base) {
   Weights normalized = w;
   double total = 0.0;
   for (std::size_t h = 0; h < kCount; ++h) {
@@ -490,7 +495,13 @@ Fit evaluate(const std::vector<Observation>& obs, const Weights& w, const Weight
   for (double& x : normalized) {
     x = x > kNegInf ? std::exp(x) / total : 0.0;
   }
-  fit.priors = priors_of(normalized, base);
+  return priors_of(normalized, base);
+}
+
+Fit evaluate(const std::vector<Observation>& obs, const Weights& w, const Weights& w0,
+             const Hyper& hyper, const PricePriors& base) {
+  Fit fit;
+  fit.priors = priors_from(w, base);
   fit.jump_prob = hyper.jump_prob;
   fit.jump_scale = hyper.jump_scale;
   fit.ratio_tolerance = hyper.ratio_tolerance;
@@ -504,6 +515,234 @@ Fit evaluate(const std::vector<Observation>& obs, const Weights& w, const Weight
   return fit;
 }
 
+// ---------------------------------------------------------------------------
+// The classes and the profiles (DE-32)
+
+// How far, in e-folds, a class's jump_prob may sit from the global fit's (a normal's sd;
+// jump_scale's is kScaleShare of it): the widths tried on the held-out labels, and the one
+// taken without enough of them. And how far a profile's priors may from the global ones.
+constexpr std::array<double, 2> kJumpSpreads = {0.25, 0.5};
+constexpr double kDefaultJumpSpread = 0.25;
+constexpr double kScaleShare = 0.7;
+constexpr double kProfileSpread = 0.75;
+// The least training observations a class or a profile needs, and the least held-out ones
+// that can speak against a fit.
+constexpr std::size_t kMinGroupObservations = 10;
+constexpr std::size_t kMinHeldOut = 30;
+
+// Each series' own volatility and class, by its place in the input; none for one the
+// class has no part in (statements, the value scale).
+std::vector<std::optional<SeriesVolatility>> series_volatilities(const std::vector<Series>& series,
+                                                                 const Config& config,
+                                                                 const Calendar& calendar,
+                                                                 const Context& context,
+                                                                 const CalibrateOptions& options) {
+  std::vector<std::optional<SeriesVolatility>> out(series.size());
+  std::atomic<std::size_t> next{0};
+  const auto work = [&] {
+    for (std::size_t i = next++; i < series.size(); i = next++) {
+      const Series& s = series[i];
+      if (s.kind == SeriesKind::kStatements) {
+        continue;
+      }
+      const SeriesMeta* meta = context.meta_for(s);
+      const SeriesClass cls = series_class(meta);
+      const PriceFeatures f =
+          compute_price_features(s, calendar, settings_for(config, s, meta).price,
+                                 context.market ? &*context.market : nullptr, cls);
+      if (f.price_class.empty()) {
+        continue;
+      }
+      SeriesVolatility v;
+      v.price_class = f.price_class;
+      v.level = price_level(f.median_price);
+      v.thin = f.median_volume * f.median_price < PriceModel::kThinDollarVolume;
+      v.leverage = std::fabs(cls.leverage);
+      v.volatility = f.size() > kMinVolatilityReturns ? f.own_volatility : 0.0;
+      v.test = is_held_out(s.id, options.holdout);
+      out[i] = std::move(v);
+    }
+  };
+  std::vector<std::thread> threads;
+  for (unsigned t = 1; t < std::max(1U, options.threads); ++t) {
+    threads.emplace_back(work);
+  }
+  work();
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  return out;
+}
+
+// The mean log-likelihood of the held-out observations, each under its series' weights.
+double held_out_mean(const std::vector<Observation>& obs,
+                     const std::function<const Weights&(std::size_t)>& weights) {
+  double total = 0.0;
+  double weight = 0.0;
+  for (const Observation& o : obs) {
+    if (!o.test) {
+      continue;
+    }
+    const double ll = label_log_lik(o, weights(o.series), nullptr);
+    if (ll > kNegInf) {
+      total += o.weight * ll;
+      weight += o.weight;
+    }
+  }
+  return weight > 0.0 ? total / weight : 0.0;
+}
+
+// The training observations' log-likelihood by class: its sum and their weight.
+struct ClassSum {
+  double log_lik = 0.0;
+  double weight = 0.0;
+  std::size_t count = 0;
+};
+using ClassSums = std::map<std::string, ClassSum>;
+
+ClassSums class_sums(const std::vector<Observation>& obs, const Weights& w,
+                     const std::vector<std::optional<SeriesVolatility>>& classes) {
+  ClassSums out;
+  for (const Observation& o : obs) {
+    const auto& cls = classes.at(o.series);
+    if (o.test || !cls) {
+      continue;
+    }
+    const double ll = label_log_lik(o, w, nullptr);
+    if (ll > kNegInf) {
+      ClassSum& sum = out[cls->price_class];
+      sum.log_lik += o.weight * ll;
+      sum.weight += o.weight;
+      ++sum.count;
+    }
+  }
+  return out;
+}
+
+// One setting of the jumps tried for every class at once.
+struct JumpTrial {
+  double prob = 0.0;  // logs, of the ratio to the global value
+  double scale = 0.0;
+  ClassSums sums;
+};
+
+// The training labels' likelihood by class, over a grid about the global fit's jumps; the
+// first trial is those.
+std::vector<JumpTrial> try_jumps(Collector& collector, const Hyper& global, const PricePriors& base,
+                                 const Weights& w,
+                                 const std::vector<std::optional<SeriesVolatility>>& classes) {
+  std::vector<JumpTrial> trials;
+  for (const double prob : {0.0, -2.0, -1.0, 1.0, 2.0}) {
+    for (const double scale : {0.0, -0.8, -0.4, 0.4, 0.8}) {
+      Hyper hyper = global;
+      hyper.jump_prob = std::min(0.4, global.jump_prob * std::exp(prob));
+      hyper.jump_scale = std::max(1.0, global.jump_scale * std::exp(scale));
+      trials.push_back({std::log(hyper.jump_prob / global.jump_prob),
+                        std::log(hyper.jump_scale / global.jump_scale),
+                        class_sums(collector.collect(hyper, base), w, classes)});
+    }
+  }
+  return trials;
+}
+
+// Each class's jump_prob and jump_scale: the mean, on the log scale, of their posterior
+// over the grid, under a normal prior of sd `spread` centred on the global fit's. A class
+// with few labels stays near those, one with many has its own.
+std::map<std::string, ClassJumps> fit_jumps(const std::vector<JumpTrial>& trials,
+                                            const Hyper& global, double spread) {
+  std::map<std::string, ClassJumps> out;
+  for (const auto& [name, centre] : trials.front().sums) {
+    if (centre.count < kMinGroupObservations) {
+      continue;
+    }
+    double total = 0.0;
+    double prob = 0.0;
+    double scale = 0.0;
+    for (const JumpTrial& t : trials) {
+      const auto it = t.sums.find(name);
+      if (it == t.sums.end()) {
+        continue;
+      }
+      // A setting can score slightly other moves, so means are compared, not sums.
+      const double gain =
+          centre.weight * (it->second.log_lik / it->second.weight - centre.log_lik / centre.weight);
+      const double weight = std::exp(gain - 0.5 * std::pow(t.prob / spread, 2.0) -
+                                     0.5 * std::pow(t.scale / (kScaleShare * spread), 2.0));
+      total += weight;
+      prob += weight * t.prob;
+      scale += weight * t.scale;
+    }
+    out[name] = {.observations = centre.count,
+                 .jump_prob = global.jump_prob * std::exp(prob / total),
+                 .jump_scale = global.jump_scale * std::exp(scale / total)};
+  }
+  return out;
+}
+
+// The price classes a fit gives, over the configured ones.
+PriceClasses classes_of(const PriceClasses& configured, const ClassFit& fit, bool jumps) {
+  PriceClasses out = configured;
+  if (fit.volatility.classes_kept) {
+    for (const auto& [name, v] : fit.volatility.classes) {
+      out[name].volatility = v.volatility;
+    }
+  }
+  if (jumps) {
+    for (const auto& [name, j] : fit.jumps) {
+      out[name].jump_prob = j.jump_prob;
+      out[name].jump_scale = j.jump_scale;
+    }
+  }
+  return out;
+}
+
+// The profile whose priors a series takes: the last it matches, in name order.
+std::vector<std::optional<std::size_t>> owners(const std::vector<Series>& series,
+                                               const Config& config, const Context& context) {
+  std::vector<std::optional<std::size_t>> out(series.size());
+  for (std::size_t i = 0; i < series.size(); ++i) {
+    const SeriesMeta* meta = context.meta_for(series[i]);
+    for (std::size_t p = 0; p < config.profiles.size(); ++p) {
+      if (config.profiles[p].matches(series[i], meta)) {
+        out[i] = p;
+      }
+    }
+  }
+  return out;
+}
+
+// Each profile's priors, fitted to its own series' observations as the global ones are,
+// about those.
+std::vector<ProfilePriors> fit_profiles(const std::vector<Observation>& obs, const Config& config,
+                                        const std::vector<std::optional<std::size_t>>& owner,
+                                        const Weights& global) {
+  std::vector<ProfilePriors> out;
+  for (std::size_t p = 0; p < config.profiles.size(); ++p) {
+    std::vector<Observation> own;
+    std::copy_if(obs.begin(), obs.end(), std::back_inserter(own),
+                 [&](const Observation& o) { return owner[o.series] == p; });
+    ProfilePriors fit;
+    fit.name = config.profiles[p].name;
+    fit.test_observations = static_cast<std::size_t>(
+        std::count_if(own.begin(), own.end(), [](const Observation& o) { return o.test; }));
+    fit.observations = own.size() - fit.test_observations;
+    if (own.empty()) {
+      continue;
+    }
+    if (fit.observations >= kMinGroupObservations) {
+      const Weights w = fit_weights(own, global, kProfileSpread);
+      fit.priors = priors_from(w, config.price.priors);
+      fit.test_global = held_out_mean(own, [&](std::size_t) -> const Weights& { return global; });
+      fit.test_own = held_out_mean(own, [&](std::size_t) -> const Weights& { return w; });
+      fit.kept = fit.test_observations < kMinHeldOut || fit.test_own >= fit.test_global;
+    }
+    fit.match_toml = profile_match_toml(config.profiles[p]);
+    fit.own = config.profiles[p].price;
+    out.push_back(std::move(fit));
+  }
+  return out;
+}
+
 std::string fixed(double value, int decimals) {
   std::ostringstream out;
   out.setf(std::ios::fixed);
@@ -512,15 +751,17 @@ std::string fixed(double value, int decimals) {
   return out.str();
 }
 
-// A prior weight to four significant figures.
-std::string weight(double value) {
+// To four significant figures.
+double rounded(double value) {
   if (value <= 0.0) {
-    return "0";
+    return 0.0;
   }
   const double magnitude = std::floor(std::log10(value));
   const double scale = std::pow(10.0, 3.0 - magnitude);
-  return format_number(std::round(value * scale) / scale);
+  return std::round(value * scale) / scale;
 }
+
+std::string weight(double value) { return format_number(rounded(value)); }
 
 // The block fit for people: "bad-print blocks: 30 labels, longest 3 bars".
 std::string blocks_text(const BlockFit& b) {
@@ -625,6 +866,29 @@ CodeJudgement judge_code(const CodeReport& r, const std::vector<const Label*>& l
   return fact;
 }
 
+// What a profile's fit sets: its priors but those the profile sets itself, which stand;
+// with `whole`, over all else the profile's [price] and [priors] set.
+PricePatch profile_patch(const ProfilePriors& p, bool whole) {
+  PricePatch out = whole ? p.own : PricePatch{};
+  const auto set = [](std::optional<double>& target, const std::optional<double>& own,
+                      double value) {
+    if (!own) {
+      target = rounded(value);
+    }
+  };
+  set(out.market_move, p.own.market_move, p.priors.market_move);
+  set(out.tick_move, p.own.tick_move, p.priors.tick_move);
+  set(out.bad_print, p.own.bad_print, p.priors.bad_print);
+  set(out.bad_close, p.own.bad_close, p.priors.bad_close);
+  set(out.unreported_split, p.own.unreported_split, p.priors.unreported_split);
+  set(out.scale_error, p.own.scale_error, p.priors.scale_error);
+  set(out.history_segment, p.own.history_segment, p.priors.history_segment);
+  set(out.explained_split, p.own.explained_split, p.priors.explained_split);
+  set(out.explained_dividend, p.own.explained_dividend, p.priors.explained_dividend);
+  set(out.pending_distribution, p.own.pending_distribution, p.priors.pending_distribution);
+  return out;
+}
+
 // The settings the fitted calibration would run the checks with, every report kept:
 // the fitted priors and hyperparameters and the new price map; no code's own map
 // nor ceiling, which is what is being fitted. DQ502 (info by construction, and most
@@ -640,6 +904,18 @@ Config code_fit_config(const Config& config, const CalibrationReport& report) {
   run.price.block_decay = report.after.block_decay;
   run.price.revert_max_bars = report.after.revert_max_bars;
   run.price.p_error_map = report.p_error_map;
+  if (report.classes_fitted) {
+    run.price.model.price.class_volatility = report.classes.volatility.levels;
+    run.price.model.price.thin_volatility = report.classes.volatility.thin;
+    run.price.classes = report.price_classes;
+    for (Profile& profile : run.profiles) {
+      for (const ProfilePriors& p : report.classes.profiles) {
+        if (p.kept && p.name == profile.name) {
+          profile.price = profile_patch(p, true);
+        }
+      }
+    }
+  }
   run.code_calibration = {};
   run.ignore.emplace_back("DQ502");
   return run;
@@ -839,6 +1115,37 @@ BlockFit fit_blocks(const std::vector<std::pair<int, double>>& blocks, double bl
   return fit;
 }
 
+namespace {
+
+// The series with a volatility of their own to learn from.
+std::vector<SeriesVolatility> usable(const std::vector<std::optional<SeriesVolatility>>& all) {
+  std::vector<SeriesVolatility> out;
+  for (const auto& v : all) {
+    if (v && v->volatility > 0.0) {
+      out.push_back(*v);
+    }
+  }
+  return out;
+}
+
+// `fitted`, and with `grid` each setting of the jumps and the ratio tolerance too.
+std::vector<Hyper> settings_tried(const Hyper& fitted, bool grid) {
+  std::vector<Hyper> out = {fitted};
+  if (!grid) {
+    return out;
+  }
+  for (const double jp : {0.01, 0.02, 0.03, 0.05}) {
+    for (const double js : {4.0, 6.0, 8.0}) {
+      for (const double rt : {0.005, 0.01, 0.02}) {
+        out.push_back({jp, js, rt, fitted.block_decay, fitted.revert_max_bars});
+      }
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 CalibrationReport calibrate(const std::vector<Series>& series, const std::vector<Label>& labels,
                             const Config& config, const Calendar& calendar, const Context& context,
                             const CalibrateOptions& options) {
@@ -853,7 +1160,8 @@ CalibrationReport calibrate(const std::vector<Series>& series, const std::vector
       std::count_if(kept.labels.begin(), kept.labels.end(),
                     [](const Label& l) { return allowed_for(l).has_value(); }));
   report.version = options.version;
-  Collector collector(series, kept.labels, config, calendar, context, options);
+  Config run = config;  // what the checks run with, as the fit goes
+  Collector collector(series, kept.labels, run, calendar, context, options);
   const PricePriors& base = config.price.priors;
   const Weights w0 = log_weights(base);
   const Hyper given{config.price.jump_prob, config.price.jump_scale, config.price.ratio_tolerance,
@@ -868,26 +1176,25 @@ CalibrationReport calibrate(const std::vector<Series>& series, const std::vector
   report.before = evaluate(before_obs, w0, w0, given, base);
   report.matched_labels = collector.matched_labels();
 
-  // Each setting of the grid, the priors fitted to it; the best by the mean
-  // penalized log-likelihood of the training observations (the grid's settings
-  // can score slightly different sets of moves).
+  // First the class volatilities (DE-32): no label plays a part in them.
+  report.classes_fitted = options.classes;
+  std::vector<std::optional<SeriesVolatility>> volatilities;
+  if (options.classes) {
+    volatilities = series_volatilities(series, config, calendar, context, options);
+    report.classes.volatility = fit_volatility(usable(volatilities), config.price.model.price);
+    run.price.model.price.class_volatility = report.classes.volatility.levels;
+    run.price.model.price.thin_volatility = report.classes.volatility.thin;
+  }
   Hyper fitted = given;
   fitted.block_decay = report.blocks.block_decay;
   fitted.revert_max_bars = report.blocks.revert_max_bars;
-  std::vector<Hyper> grid = {fitted};
-  if (options.grid) {
-    for (const double jp : {0.01, 0.02, 0.03, 0.05}) {
-      for (const double js : {4.0, 6.0, 8.0}) {
-        for (const double rt : {0.005, 0.01, 0.02}) {
-          grid.push_back({jp, js, rt, report.blocks.block_decay, report.blocks.revert_max_bars});
-        }
-      }
-    }
-  }
   std::vector<Observation> best_obs;
   Weights best_w = w0;
   double best_score = kNegInf;
-  for (const Hyper& hyper : grid) {
+  // Each setting of the grid, the priors fitted to it; the best by the mean
+  // penalized log-likelihood of the training observations (the grid's settings
+  // can score slightly different sets of moves).
+  for (const Hyper& hyper : settings_tried(fitted, options.grid)) {
     std::vector<Observation> obs = collector.collect(hyper, base);
     const Weights w = fit_weights(obs, w0);
     const Objective o = objective(obs, w, w0, false, nullptr);
@@ -899,6 +1206,76 @@ CalibrationReport calibrate(const std::vector<Series>& series, const std::vector
       best_w = w;
       report.after = evaluate(best_obs, w, w0, hyper, base);
     }
+  }
+  Hyper best{report.after.jump_prob, report.after.jump_scale, report.after.ratio_tolerance,
+             report.after.block_decay, report.after.revert_max_bars};
+  // The configured settings stand where the fit does worse on the held-out labels.
+  const auto held = static_cast<std::size_t>(
+      std::count_if(best_obs.begin(), best_obs.end(), [](const Observation& o) { return o.test; }));
+  if (held >= kMinHeldOut) {
+    std::vector<Observation> obs = collector.collect(fitted, base);
+    const Fit configured = evaluate(obs, w0, w0, fitted, base);
+    if (configured.test_mean_log_lik > report.after.test_mean_log_lik) {
+      report.configured_kept = true;
+      report.after = configured;
+      best_obs = std::move(obs);
+      best_w = w0;
+      best = fitted;
+    }
+  }
+
+  // Then what differs by class and by profile, each pooled toward the global fit.
+  std::vector<Weights> profile_weights(config.profiles.size(), best_w);
+  std::vector<std::optional<std::size_t>> owner(series.size());
+  const auto weights = [&](std::size_t i) -> const Weights& {
+    return owner[i] ? profile_weights[*owner[i]] : best_w;
+  };
+  if (options.classes) {
+    ClassFit& classes = report.classes;
+    classes.test_global = report.after.test_mean_log_lik;
+    run.price.classes = classes_of(config.price.classes, classes, false);
+    best_obs = collector.collect(best, base);
+    classes.test_classes = held_out_mean(best_obs, weights);
+    if (options.grid) {
+      const std::vector<JumpTrial> trials = try_jumps(collector, best, base, best_w, volatilities);
+      const PriceClasses without = run.price.classes;
+      PriceClasses kept_classes = without;
+      const auto attempt = [&](double spread) {
+        ClassFit fit = classes;
+        fit.jumps = fit_jumps(trials, best, spread);
+        if (fit.jumps.empty()) {
+          return;
+        }
+        run.price.classes = classes_of(config.price.classes, fit, true);
+        std::vector<Observation> obs = collector.collect(best, base);
+        const double test = held_out_mean(obs, weights);
+        if (held < kMinHeldOut || test > classes.test_classes) {
+          classes.jumps = std::move(fit.jumps);
+          classes.jumps_spread = spread;
+          classes.test_classes = test;
+          kept_classes = run.price.classes;
+          best_obs = std::move(obs);
+        }
+      };
+      if (held < kMinHeldOut) {
+        attempt(kDefaultJumpSpread);
+      } else {
+        std::for_each(kJumpSpreads.begin(), kJumpSpreads.end(), attempt);
+      }
+      run.price.classes = kept_classes;
+    }
+    report.price_classes = run.price.classes;
+    owner = owners(series, config, context);
+    classes.profiles = fit_profiles(best_obs, config, owner, best_w);
+    for (const ProfilePriors& p : classes.profiles) {
+      if (p.kept) {
+        const auto at = std::find_if(config.profiles.begin(), config.profiles.end(),
+                                     [&p](const Profile& q) { return q.name == p.name; });
+        profile_weights[static_cast<std::size_t>(at - config.profiles.begin())] =
+            log_weights(p.priors);
+      }
+    }
+    classes.test_profiles = held_out_mean(best_obs, weights);
   }
   report.observations = best_obs.size();
   report.errors = static_cast<std::size_t>(std::count_if(
@@ -914,10 +1291,10 @@ CalibrationReport calibrate(const std::vector<Series>& series, const std::vector
   std::vector<WeightedPoint> check_raw;
   for (const Observation& o : best_obs) {
     if (!o.test) {
-      train.push_back({p_error(o, best_w), o.error ? 1.0 : 0.0, o.weight});
+      train.push_back({p_error(o, weights(o.series)), o.error ? 1.0 : 0.0, o.weight});
     }
     if (o.test == held_out) {
-      check_raw.push_back({p_error(o, best_w), o.error ? 1.0 : 0.0, o.weight});
+      check_raw.push_back({p_error(o, weights(o.series)), o.error ? 1.0 : 0.0, o.weight});
     }
   }
   for (const Observation& o : before_obs) {
@@ -942,7 +1319,81 @@ CalibrationReport calibrate(const std::vector<Series>& series, const std::vector
   return report;
 }
 
-std::string priors_toml(const CalibrationReport& r) {
+namespace {
+
+// The classes and profiles for people, a line each.
+std::string classes_text(const CalibrationReport& r) {
+  const ClassFit& c = r.classes;
+  const VolatilityFit& v = c.volatility;
+  const auto stands = [](bool kept) { return kept ? std::string{} : std::string{" (not kept)"}; };
+  std::string out = "class volatilities: " + std::to_string(v.series) + " series";
+  if (v.test_series > 0) {
+    out += ", " + std::to_string(v.test_series) + " held out, their error in logs " +
+           fixed(v.error_before, 3) + " as configured, " + fixed(v.error_table, 3) +
+           " with the table fitted" + stands(v.table_kept);
+    if (!v.classes.empty()) {
+      out += ", " + fixed(v.error_classes, 3) + " by class" + stands(v.classes_kept);
+    }
+  }
+  out += "\nclass jumps: ";
+  out += c.jumps.empty()
+             ? std::string{"none (too few labels, or no better held out)"}
+             : std::to_string(c.jumps.size()) + " classes, spread " + format_number(c.jumps_spread);
+  out += "\n";
+  if (r.test_observations > 0) {
+    out += "mean log P(label | evidence), held out: " + fixed(c.test_global, 4) +
+           " with the global fit, " + fixed(c.test_classes, 4) + " by class, " +
+           fixed(c.test_profiles, 4) + " with the profiles' priors\n";
+  }
+  for (const ProfilePriors& p : c.profiles) {
+    out += "profile " + p.name + ": " + std::to_string(p.observations) + " observations";
+    if (p.observations < kMinGroupObservations) {
+      out += ", too few for priors of its own\n";
+      continue;
+    }
+    if (p.test_observations > 0) {
+      out += "; held out (" + std::to_string(p.test_observations) + ") " + fixed(p.test_global, 4) +
+             " with the global priors, " + fixed(p.test_own, 4) + " with its own";
+    }
+    out += stands(p.kept) + "\n";
+  }
+  return out;
+}
+
+// [price.model]'s fitted table, [price.classes] and each profile's priors (DE-32).
+std::string classes_toml(const CalibrationReport& r, const std::string& model_lines) {
+  std::string out = "\n";
+  std::istringstream lines(classes_text(r));
+  for (std::string line; std::getline(lines, line);) {
+    out += "# " + line + "\n";
+  }
+  const VolatilityFit& v = r.classes.volatility;
+  out += "\n[price.model]\nclass_volatility = [";
+  for (std::size_t i = 0; i < v.levels.size(); ++i) {
+    out += (i == 0 ? "" : ", ") + weight(v.levels.at(i));
+  }
+  out += "]\nthin_volatility = " + weight(v.thin) + "\n" + model_lines;
+  for (const auto& [name, cls] : r.price_classes) {
+    out += "\n[price.classes.\"" + name + "\"]\n";
+    for (const auto& [key, value] :
+         {std::pair{"volatility", cls.volatility}, std::pair{"jump_prob", cls.jump_prob},
+          std::pair{"jump_scale", cls.jump_scale}}) {
+      if (value) {
+        out += std::string{key} + " = " + weight(*value) + "\n";
+      }
+    }
+  }
+  for (const ProfilePriors& p : r.classes.profiles) {
+    if (p.kept) {
+      out += p.match_toml + profile_priors_toml(p.name, profile_patch(p, false));
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+std::string priors_toml(const CalibrationReport& r, const std::string& model_lines) {
   const PricePriors& p = r.after.priors;
   std::string out;
   out += "# Written by `dorq calibrate` (dorq " + std::string{build_info().version} +
@@ -961,6 +1412,9 @@ std::string priors_toml(const CalibrationReport& r) {
     out += "# mean log P(label | evidence), held out: " + fixed(r.before.test_mean_log_lik, 4) +
            " before, " + fixed(r.after.test_mean_log_lik, 4) + " after\n";
   }
+  if (r.configured_kept) {
+    out += "# the configured priors and jumps stand: the fit does worse on the held-out labels\n";
+  }
   out += "# expected calibration error of p_error: " + fixed(r.ece_before, 4) + " before, " +
          fixed(r.ece_after, 4) + " after\n";
   out += "\n[price]\n";
@@ -971,16 +1425,24 @@ std::string priors_toml(const CalibrationReport& r) {
   out += "block_decay = " + weight(r.after.block_decay) + "\n";
   out += "revert_max_bars = " + std::to_string(r.after.revert_max_bars) + "\n";
   out += "\n[priors]\n";
-  out += "market_move = " + weight(p.market_move) + "\n";
-  out += "tick_move = " + weight(p.tick_move) + "\n";
-  out += "bad_print = " + weight(p.bad_print) + "\n";
-  out += "bad_close = " + weight(p.bad_close) + "\n";
-  out += "unreported_split = " + weight(p.unreported_split) + "\n";
-  out += "scale_error = " + weight(p.scale_error) + "\n";
-  out += "history_segment = " + weight(p.history_segment) + "\n";
-  out += "explained_split = " + weight(p.explained_split) + "\n";
-  out += "explained_dividend = " + weight(p.explained_dividend) + "\n";
-  out += "pending_distribution = " + weight(p.pending_distribution) + "\n";
+  const std::array<std::pair<const char*, double>, 10> priors = {{
+      {"market_move", p.market_move},
+      {"tick_move", p.tick_move},
+      {"bad_print", p.bad_print},
+      {"bad_close", p.bad_close},
+      {"unreported_split", p.unreported_split},
+      {"scale_error", p.scale_error},
+      {"history_segment", p.history_segment},
+      {"explained_split", p.explained_split},
+      {"explained_dividend", p.explained_dividend},
+      {"pending_distribution", p.pending_distribution},
+  }};
+  for (const auto& [name, value] : priors) {
+    out += std::string{name} + " = " + weight(value) + "\n";
+  }
+  if (r.classes_fitted) {
+    out += classes_toml(r, model_lines);
+  }
   out += "\n[calibration]\nversion = \"" + r.version + "\"\np_error_map = [";
   for (std::size_t i = 0; i < r.p_error_map.size(); ++i) {
     out += (i == 0 ? "\n  [" : ",\n  [") + fixed(r.p_error_map[i].first, 6) + ", " +
@@ -1040,6 +1502,12 @@ std::string calibration_summary(const CalibrationReport& r) {
          weight(r.after.block_decay) + ", revert_max_bars " +
          std::to_string(r.before.revert_max_bars) + " -> " +
          std::to_string(r.after.revert_max_bars) + "\n";
+  if (r.configured_kept) {
+    out += "the configured priors and jumps stand: the fit does worse on the held-out labels\n";
+  }
+  if (r.classes_fitted) {
+    out += classes_text(r);
+  }
   for (const CodeMapFit& fit : r.code_maps) {
     out += fit.code + ": " + std::to_string(fit.points) + " judged (" + std::to_string(fit.errors) +
            " errors)" +
