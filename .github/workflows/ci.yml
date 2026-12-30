@@ -13,6 +13,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Merging a pull request usually leaves on main exactly the files the pull request
+  # tested. The jobs that need this one are then skipped, not run a second time. They run
+  # when main had moved on since, when the pull request had not passed, and when
+  # GitHub does not answer. On a pull request or a run by hand this job is skipped
+  # and they always run.
+  tested:
+    name: already tested?
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.ask.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Did the pull request test these files?
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/already_tested.sh ci.yml
+
   # The version rules (scripts/check_version.sh): every version on main is a
   # release, so a pull request that changes the code raises the version above its
   # base's, README's install steps name it, and a change to the bars output is a
@@ -40,6 +64,8 @@ jobs:
   # The `ci` preset turns warnings into errors.
   build-test:
     name: build-test (${{ matrix.name }})
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -71,6 +97,8 @@ jobs:
   # AddressSanitizer + UndefinedBehaviorSanitizer. GCC, because its sanitizer
   # runtimes ship with the compiler; Clang's need a separate package.
   sanitizers:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     env:
       CC: gcc-13
@@ -84,7 +112,8 @@ jobs:
 
   # Formatting and static analysis. Both tools are pinned to version 18: their
   # output changes between releases, and a gate that moves on its own fails on
-  # code nobody touched.
+  # code nobody touched. Not skipped after a merge: a pull request's clang-tidy reads
+  # only what changed, a push to main every source (scripts/tidy.sh).
   lint:
     runs-on: ubuntu-24.04
     env:
@@ -107,6 +136,8 @@ jobs:
   # parser and the calendar reader, a minute each. A crash fails the job and its input is kept as an
   # artifact; add it to fuzz/corpus/ with the fix.
   fuzz:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     env:
       CC: clang-18
