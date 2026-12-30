@@ -441,6 +441,8 @@ has one.
 | `hn_unmapped_flow` | - | (DE-11) 2 industrials whose cash flow has a flow the vendor maps to no section, in 55% of quarters, 0.3–1.5% of their scale either way: the `cash_flow` identity breaks now and then by gaps that vary, the series' own process (`identity` `cash_flow`; DQ90) |
 | `hn_cash_definition` | - | (DE-11) 2 industrials whose cash line leaves out 5–25% of the cash in half their quarters (cash held for sale, say), which the totals keep: the cash tie breaks now and then, no identity does (`identity` `cash_tie`; DQ90) |
 | `mapping_every_period` | DQ903 | (DE-11) one industrial's total assets stored as its current assets in every version, its balance-sheet gap a median 55% or more of its largest term: DQ903 reports it once for the series, at warn. Placed last, on a company with no other fault and no hard negative a series-level report would overlap, so on the seeds where one fits (7 and 8 of 1–8) |
+| `restatement_negated`, `restatement_swapped`, `restatement_total`, `restatement_other_row` | DQ932 (and DQ911, DQ915) | (DE-31) 2 of each: a quarter's new version stored wrong beside quarters never restated, with every amount negated, two amounts in each other's place, a total alone 1.3 to 2.5 times itself, or another company's row |
+| `hn_sparse_restatement` | - | (DE-31) 6 quarters or years restated alone, none beside them: 4 income statements without a business sold, 8–60% of revenue and costs, and 2 cash flows that count restricted cash, 15–60% of cash (DQ9). A tie across vintages holds in each vintage, and labels no fault DQ904's |
 | `hn_reclassification`, `hn_restatement` | - | each restatement's year and statement (DQ9) |
 | `hn_split_on_file` | - | every other split, from the last period known before it to the first after (DQ92) |
 | `hn_covered_quarter` | - | 4 quarters missing from all three statements, and `ytd_no_q4`'s, in years the annual rows have: what an issuer that filed only the year leaves too (`missing_quarter`, DQ941's fault, before 0.25.0) |
@@ -527,6 +529,7 @@ bounds:
 - DQ903 (DR-0905) at precision and recall 0.9, and DQ904 at precision 0.9. DQ904's
   recall is not gated: its consequence labels cover rows other faults break
   without its reporting each one;
+- (DE-31) no report at warn on a restatement stored for one period alone;
 - the quarterly structure (DR-0907) at warn: DQ914, DQ915 and DQ916 at precision 0.9;
 - the share counts (DR-0908) at warn: DQ921 and DQ922 at precision and recall 0.9;
 - the knowledge timeline (DR-0909) at warn: DQ931 and DQ932 at precision and recall

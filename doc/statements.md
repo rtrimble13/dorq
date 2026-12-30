@@ -87,6 +87,11 @@ of a series' rows:
 Where versions do not chain and more than one is in force, the view takes the
 highest. A period with no version known by `--as-of` is not in the in-force view.
 
+The rows in force are of mixed vintages where a vendor restated some periods and not
+others. Checks that compare a version with other periods read them as known on one
+day instead (DE-31): DQ932 each version's neighbours, DQ903 a superseded version's,
+and DQ904 a tie that fails in force between rows restated on different days.
+
 ## `--items`
 
 The taxonomy: what each line item is. It is a CSV or TSV file in the shape of
@@ -375,8 +380,10 @@ revision-cohort judge when a version became known (fundamentals plan §4.4, §4.
   pattern (a power of ten, a sign, two values swapped, a total alone, or an amount
   moved between two items) and how each version sits with the periods around it
   tell a restatement from a new version stored wrong, or from an old version that a
-  restatement corrected. An old version wrong is reported on the old version,
-  which every point-in-time read in its interval saw.
+  restatement corrected. Each version is judged beside the periods as known with it,
+  and one restated beside periods that were not by a restatement's own size (DE-31).
+  An old version wrong is reported on the old version, which every point-in-time
+  read in its interval saw.
 - **DQ951.** Across the input: many series revised on one day (a backfill, at
   info), or carrying one finding in rows known the same day (a load fault, at
   warn), beyond the base rate. A load fault's DQ932 and DQ903 reports go to info,

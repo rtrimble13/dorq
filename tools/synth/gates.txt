@@ -181,6 +181,9 @@ hn_semiannual max 0
 hn_share_merger max 1
 hn_share_reorganization max 0
 hn_early_filing max 0
+# DE-31: a restatement stored for one period and none beside it (a business sold,
+# restricted cash counted): the periods around it are of another vintage.
+hn_sparse_restatement max 0
 # Real events and real data, which no statement check may report at warn.
 hn_acquisition max 0
 hn_stock_acquisition max 0

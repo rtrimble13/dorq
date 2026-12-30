@@ -64,13 +64,6 @@ double median_of(std::vector<double>& v) {
   return *mid;
 }
 
-// The lower median: of two, the smaller.
-double lower_median_of(std::vector<double>& v) {
-  const auto mid = v.begin() + static_cast<std::ptrdiff_t>((v.size() - 1) / 2);
-  std::nth_element(v.begin(), mid, v.end());
-  return *mid;
-}
-
 // ---------------------------------------------------------------------------
 // DQ931: filing dates.
 
@@ -298,15 +291,19 @@ Violation filing_violation(const CheckInfo& info, const SeriesContext& context, 
 // DQ932: restatements.
 
 // What a revision's changes make: nothing in particular; a power of ten; a sign; two
-// values swapped; a total moved while its terms hold; or an amount moved from one
-// item to another, the totals kept (a reclassification).
-enum class Pattern : std::uint8_t { kNone, kPower, kSign, kSwap, kTotalOnly, kOffset };
+// values swapped; a total moved while its terms hold; an amount moved from one item
+// to another, the totals kept (a reclassification); or no amount kept, and most
+// moved far (another period's row, or another company's).
+enum class Pattern : std::uint8_t { kNone, kPower, kSign, kSwap, kTotalOnly, kOffset, kReplaced };
 
 // A pattern's chance under a restatement, and under a version stored wrong.
-constexpr std::array<double, 6> kPatternRestated{0.49, 1e-4, 1e-3, 1e-3, 1e-2, 0.5};
-constexpr std::array<double, 6> kPatternError{0.3, 0.3, 0.15, 0.1, 0.14, 0.01};
+constexpr std::array<double, 7> kPatternRestated{0.485, 1e-4, 1e-3, 1e-3, 1e-2, 0.5, 5e-3};
+constexpr std::array<double, 7> kPatternError{0.15, 0.3, 0.15, 0.1, 0.14, 0.01, 0.15};
+constexpr std::size_t kReplacedItems = 5;    // a replaced row has this many amounts or more,
+constexpr double kReplacedMove = 0.3;        // most of them moved this far, in logs
 constexpr double kVersionErrorPrior = 0.01;  // each of a new version and an old one wrong
 constexpr double kFitFloorSd = 0.02;         // the least spread of an item about its neighbours
+constexpr double kRestatedSd = 0.25;         // how far a restatement moves an item (DE-31)
 constexpr double kOffScale = 30.0;           // how far off a version stored wrong sits, in spreads
 
 constexpr std::array<const char*, 3> kRevisionNames{"restatement", "new_version_error",
@@ -390,6 +387,29 @@ std::optional<std::size_t> total_only(const StatementRows& st, const StatementSe
   return std::nullopt;
 }
 
+// Whether a revision kept none of the row's amounts, and moved most of them far. A
+// restatement leaves some as they were (a business sold, the net income; a
+// reclassification, the totals), or moves them all by a few per cent; a row that
+// belongs to another period or company does neither.
+bool replaced(const StatementRows& st, std::size_t a, std::size_t b,
+              const std::vector<bool>& changed, const std::vector<bool>& money) {
+  std::vector<double> moves;
+  for (std::size_t k = 0; k < st.item_names.size(); ++k) {
+    const double x = st.items[k][a];
+    const double y = st.items[k][b];
+    if (!money[k] || !std::isfinite(x) || x == 0.0) {
+      continue;
+    }
+    if (!changed[k]) {
+      return false;
+    }
+    if (std::isfinite(y) && y != 0.0) {
+      moves.push_back(std::fabs(std::log(std::fabs(y / x))));
+    }
+  }
+  return moves.size() >= kReplacedItems && median_of(moves) >= kReplacedMove;
+}
+
 Revision revision_of(const Series& s, std::size_t a, std::size_t b, const std::vector<bool>& money,
                      const StatementSettings& settings) {
   const StatementRows& st = s.statements;
@@ -470,10 +490,21 @@ Revision revision_of(const Series& s, std::size_t a, std::size_t b, const std::v
       }
     }
   }
+  if (replaced(st, a, b, changed, money)) {
+    rev.pattern = Pattern::kReplaced;
+    rev.pattern_items = rev.changed;
+  }
   return rev;
 }
 
-// A line of the in-force view: one statement and period type, by fiscal date.
+// A restated version beside periods that were not restated with it (DE-31): it is
+// off them by what the restatement moved, a few per cent as often as a business's
+// share of the company (kRestatedSd), `width` spreads of the item.
+double fits_unrestated(double z, double width) {
+  return std::log(0.5) + log_add(fits(z), normal_log_pdf(z, 0.0, width));
+}
+
+// A line of a view: one statement and period type, by fiscal date.
 using Lines = std::map<std::pair<int, int>, std::vector<std::size_t>>;
 
 Lines lines_of(const Series& s, const std::vector<std::size_t>& view) {
@@ -501,10 +532,11 @@ double scale_of(const StatementRows& st, const std::vector<std::size_t>& line, s
 
 // The value the periods around position p of a line predict for item k: the median
 // of the two either side, the period itself left out; NaN with fewer than two.
+// With `last`, of the two before alone: what the newest period known has.
 double predicted(const StatementRows& st, const std::vector<std::size_t>& line, std::size_t p,
-                 std::size_t k) {
+                 std::size_t k, bool last) {
   std::vector<double> around;
-  for (std::size_t q = p >= 2 ? p - 2 : 0; q <= std::min(line.size() - 1, p + 2); ++q) {
+  for (std::size_t q = p >= 2 ? p - 2 : 0; q <= std::min(line.size() - 1, last ? p : p + 2); ++q) {
     if (q != p && std::isfinite(st.items[k][line[q]])) {
       around.push_back(st.items[k][line[q]]);
     }
@@ -518,11 +550,11 @@ double predicted(const StatementRows& st, const std::vector<std::size_t>& line, 
 // How far an item's values sit from what their neighbours predict, along the line:
 // the spread of the line's own residuals, on the asinh scale.
 double fit_sd(const StatementRows& st, const std::vector<std::size_t>& line, std::size_t k,
-              double scale) {
+              double scale, bool last) {
   std::vector<double> residuals;
   for (std::size_t p = 0; p < line.size(); ++p) {
     const double x = st.items[k][line[p]];
-    const double e = predicted(st, line, p, k);
+    const double e = predicted(st, line, p, k, last);
     if (std::isfinite(x) && std::isfinite(e)) {
       residuals.push_back(std::fabs(std::asinh(x / scale) - std::asinh(e / scale)));
     }
@@ -533,20 +565,48 @@ double fit_sd(const StatementRows& st, const std::vector<std::size_t>& line, std
   return std::max(kFitFloorSd, 1.4826 * median_of(residuals));
 }
 
-// The two versions' distance from the periods around them, in spreads: the old
-// version against the periods as first reported, the ones in force beside it, and
-// the new one against the periods in force. A restatement that moves a whole year
-// (a reclassification) fits both; a version stored wrong fits neither. Over the
-// changed items that have a prediction; nullopt when none has.
+// The two versions' distance from the periods around them, in spreads, each in a
+// view it belongs to (DE-31): the new version against the periods as known the day it
+// became known, and the old one against them as known on its own day and as last
+// known while it was in force, the nearer (its first day has no later periods, and
+// by its last a neighbour may be restated, or stored wrong). A restatement that moves
+// a whole year (a reclassification) fits both; a version stored wrong fits neither.
+// Over the changed items that have a prediction; nullopt when none has.
 struct Fit {
   double old_z = 0.0;
   double new_z = 0.0;
+  // Not every period beside the new version was reported or restated with it: some
+  // are of an older vintage, which a restatement leaves behind. How far one moves
+  // the item, in its spreads.
+  bool mixed = false;
+  double width = 1.0;
 };
 
-// The line of row r's statement and period type, and r's period's place in it.
-std::optional<std::pair<const std::vector<std::size_t>*, std::size_t>> place(const Series& s,
-                                                                             const Lines& lines,
-                                                                             std::size_t r) {
+// The series' lines as known at a date, each date's built once.
+class Vintages {
+ public:
+  explicit Vintages(const Series& s) : series_(&s) {}
+  const Lines& at(Date date) {
+    const auto [it, added] = lines_.try_emplace(date);
+    if (added) {
+      it->second = lines_of(*series_, known_at(*series_, date));
+    }
+    return it->second;
+  }
+
+ private:
+  const Series* series_;
+  std::map<Date, Lines> lines_;
+};
+
+// A period's place on the line of its statement and period type in one view.
+struct Place {
+  const std::vector<std::size_t>* line = nullptr;
+  std::size_t at = 0;
+  bool last = false;  // the newest period known
+};
+
+std::optional<Place> place(const Series& s, const Lines& lines, std::size_t r) {
   const StatementRows& st = s.statements;
   const auto it =
       lines.find({static_cast<int>(st.statement[r]), static_cast<int>(st.period_type[r])});
@@ -559,46 +619,83 @@ std::optional<std::pair<const std::vector<std::size_t>*, std::size_t>> place(con
   if (at == line.end()) {
     return std::nullopt;
   }
-  return std::pair{&line, static_cast<std::size_t>(at - line.begin())};
+  return Place{&line, static_cast<std::size_t>(at - line.begin()), std::next(at) == line.end()};
 }
 
-// A value's distance from what its line's neighbours predict, in the line's spreads.
-std::optional<double> off_line(const StatementRows& st, const std::vector<std::size_t>& line,
-                               std::size_t p, std::size_t k, double x) {
-  const double e = predicted(st, line, p, k);
+// Whether a period beside the place was neither reported nor restated the day its
+// own version became known.
+bool beside_unrestated(const StatementRows& st, const Place& p) {
+  const std::vector<std::size_t>& line = *p.line;
+  for (std::size_t q = p.at >= 2 ? p.at - 2 : 0; q <= std::min(line.size() - 1, p.at + 2); ++q) {
+    if (st.known_from[line[q]] != st.known_from[line[p.at]]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A value's distance from what its line's neighbours predict, in the line's
+// spreads, and the spread.
+struct Offset {
+  double z = 0.0;
+  double sd = 1.0;
+};
+
+std::optional<Offset> off_line(const StatementRows& st, const Place& p, std::size_t k, double x) {
+  const double e = predicted(st, *p.line, p.at, k, p.last);
   if (!std::isfinite(x) || !std::isfinite(e)) {
     return std::nullopt;
   }
-  const double scale = scale_of(st, line, k);
-  return std::fabs(std::asinh(x / scale) - std::asinh(e / scale)) / fit_sd(st, line, k, scale);
+  const double scale = scale_of(st, *p.line, k);
+  const double sd = fit_sd(st, *p.line, k, scale, p.last);
+  return Offset{std::fabs(std::asinh(x / scale) - std::asinh(e / scale)) / sd, sd};
 }
 
-std::optional<Fit> fit_of(const Series& s, const Lines& first, const Lines& in_force, std::size_t a,
-                          std::size_t b, const std::vector<std::size_t>& changed) {
-  const StatementRows& st = s.statements;
-  const auto old_place = place(s, first, a);
-  const auto new_place = place(s, in_force, b);
-  if (!old_place || !new_place) {
+// A version's distance from one view of the periods around it, over most of the
+// changed items (the lower median): an amount moved to an item that was 0 is off its
+// own history whatever the version, and a row stored wrong is off on nearly all.
+std::optional<Offset> version_offset(const Series& s, const std::optional<Place>& at, std::size_t r,
+                                     const std::vector<std::size_t>& changed) {
+  if (!at) {
     return std::nullopt;
   }
-  std::vector<double> old_z;
-  std::vector<double> new_z;
+  const StatementRows& st = s.statements;
+  std::vector<Offset> offsets;
   for (const std::size_t k : changed) {
-    const std::optional<double> x =
-        off_line(st, *old_place->first, old_place->second, k, st.items[k][a]);
-    const std::optional<double> y =
-        off_line(st, *new_place->first, new_place->second, k, st.items[k][b]);
-    if (x && y) {
-      old_z.push_back(*x);
-      new_z.push_back(*y);
+    if (const std::optional<Offset> x = off_line(st, *at, k, st.items[k][r])) {
+      offsets.push_back(*x);
     }
   }
-  if (old_z.empty()) {
+  if (offsets.empty()) {
     return std::nullopt;
   }
-  // Most of the changed items: an amount moved to an item that was 0 is off its own
-  // history whatever the version, and a row stored wrong is off on nearly all.
-  return Fit{lower_median_of(old_z), lower_median_of(new_z)};
+  const auto middle = offsets.begin() + static_cast<std::ptrdiff_t>((offsets.size() - 1) / 2);
+  std::nth_element(offsets.begin(), middle, offsets.end(), [](const Offset& x, const Offset& y) {
+    return std::tie(x.z, x.sd) < std::tie(y.z, y.sd);
+  });
+  return *middle;
+}
+
+std::optional<Fit> fit_of(const Series& s, Vintages& vintages, std::size_t a, std::size_t b,
+                          const std::vector<std::size_t>& changed) {
+  const StatementRows& st = s.statements;
+  const std::optional<Place> beside = place(s, vintages.at(st.known_from[b]), b);
+  if (!beside) {
+    return std::nullopt;
+  }
+  const std::optional<Offset> fresh = version_offset(s, beside, b, changed);
+  std::optional<Offset> old;
+  for (const Date day : {st.known_from[a], last_in_force(st, a, st.known_from[b])}) {
+    const std::optional<Offset> x = version_offset(s, place(s, vintages.at(day), a), a, changed);
+    if (x && (!old || x->z < old->z)) {
+      old = x;
+    }
+  }
+  if (!fresh || !old) {
+    return std::nullopt;
+  }
+  return Fit{old->z, fresh->z, beside_unrestated(st, *beside),
+             std::max(1.0, kRestatedSd / fresh->sd)};
 }
 
 std::string power_text(int power) {
@@ -625,6 +722,8 @@ std::string pattern_text(const StatementRows& st, const Revision& rev, bool from
     case Pattern::kOffset:
       return "with an amount moved between " + st.item_names[rev.pattern_items[0]] + " and " +
              st.item_names[rev.pattern_items[1]];
+    case Pattern::kReplaced:
+      return "on every amount (" + items + ")";
     case Pattern::kNone:
       break;
   }
@@ -643,6 +742,8 @@ const char* pattern_name(Pattern p) {
       return "total_only";
     case Pattern::kOffset:
       return "offset";
+    case Pattern::kReplaced:
+      return "replaced";
     case Pattern::kNone:
       break;
   }
@@ -659,15 +760,15 @@ struct Magnitude {
   double new_off = 0.0;
 };
 
-std::optional<Magnitude> magnitude_of(const Series& s, const Lines& in_force, std::size_t a,
+std::optional<Magnitude> magnitude_of(const Series& s, const Lines& lines, std::size_t a,
                                       std::size_t b, const Revision& rev) {
   if (rev.pattern != Pattern::kPower) {
     return std::nullopt;
   }
   const StatementRows& st = s.statements;
   const auto it =
-      in_force.find({static_cast<int>(st.statement[b]), static_cast<int>(st.period_type[b])});
-  if (it == in_force.end()) {
+      lines.find({static_cast<int>(st.statement[b]), static_cast<int>(st.period_type[b])});
+  if (it == lines.end()) {
     return std::nullopt;
   }
   std::vector<double> old_off;
@@ -702,7 +803,12 @@ std::array<double, 3> revision_posterior(const Revision& rev, const std::optiona
   log[1] = std::log(kVersionErrorPrior) + std::log(kPatternError.at(pattern));
   log[2] = log[1];
   if (fit) {
-    log[0] += fits(fit->old_z) + fits(fit->new_z);
+    // A restatement's own size explains a new version off its neighbours only where
+    // the change names no other cause: a business sold swaps no two amounts, and
+    // moves no total alone.
+    const bool sized = rev.pattern == Pattern::kNone || rev.pattern == Pattern::kOffset;
+    log[0] += fits(fit->old_z) +
+              (fit->mixed && sized ? fits_unrestated(fit->new_z, fit->width) : fits(fit->new_z));
     log[1] += fits(fit->old_z) + off(fit->new_z);
     log[2] += off(fit->old_z) + fits(fit->new_z);
   }
@@ -756,6 +862,7 @@ Violation revision_violation(const CheckInfo& info, const SeriesContext& context
   if (fit) {
     v.detail.push_back({"old_off_neighbours", fit->old_z});
     v.detail.push_back({"new_off_neighbours", fit->new_z});
+    v.detail.push_back({"neighbours_restated", !fit->mixed});
   }
   for (std::size_t h = 0; h < 3; ++h) {
     v.hypotheses.push_back({kRevisionNames.at(h), p.at(h)});
@@ -927,8 +1034,7 @@ void RestatementImplausible::run(const SeriesContext& context, std::vector<Viola
              static_cast<int>(st.period_type[r])}]
         .push_back(r);
   }
-  std::optional<Lines> first;
-  std::optional<Lines> in_force;
+  Vintages vintages(s);
   // DE-12: the reports by the day their new version became known, and whether the
   // old version or the new one is wrong.
   std::map<std::pair<Date, bool>, std::vector<Violation>> by_day;
@@ -940,10 +1046,6 @@ void RestatementImplausible::run(const SeriesContext& context, std::vector<Viola
       return std::tuple{st.known_from[a], st.version[a]} <
              std::tuple{st.known_from[b], st.version[b]};
     });
-    if (!in_force) {
-      first = lines_of(s, context.statements->first_reported);
-      in_force = lines_of(s, context.statements->in_force);
-    }
     for (std::size_t i = 1; i < versions.size(); ++i) {
       const std::size_t a = versions[i - 1];
       const std::size_t b = versions[i];
@@ -951,9 +1053,10 @@ void RestatementImplausible::run(const SeriesContext& context, std::vector<Viola
       if (rev.changed.empty()) {
         continue;
       }
-      const std::optional<Fit> fit = fit_of(s, *first, *in_force, a, b, rev.changed);
+      // Each version against the periods as known with it (DE-31).
+      const std::optional<Fit> fit = fit_of(s, vintages, a, b, rev.changed);
       const std::array<double, 3> p =
-          revision_posterior(rev, fit, magnitude_of(s, *in_force, a, b, rev));
+          revision_posterior(rev, fit, magnitude_of(s, vintages.at(st.known_from[b]), a, b, rev));
       const double p_error = context.statement_config().calibration.apply(info().code, p[1] + p[2]);
       const std::optional<Severity> severity = context.thresholds.for_probability(p_error);
       if (!severity) {
