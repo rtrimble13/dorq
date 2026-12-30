@@ -344,6 +344,7 @@ struct Company {
   std::vector<Row> rows;
   Date first_trade;
   Date last_trade;
+  bool changed_shares = false;  // DE-33: a large change of its count, or a split, added
 };
 
 double factor_at(const Company& c, Date date) {
@@ -1156,7 +1157,8 @@ class Universe {
       : rng_(seed + 0x5354415445ULL),
         de11_(seed + 0x44453131ULL),
         de23_(seed + 0x44453233ULL),
-        de34_(seed + 0x44453334ULL) {}
+        de34_(seed + 0x44453334ULL),
+        de33_(seed + 0x44453333ULL) {}
 
   void build();
   void write(const std::filesystem::path& dir) const;
@@ -1205,6 +1207,9 @@ class Universe {
   void filing_faults();
   void missing_quarters();
   void period_gaps();
+  void share_changes();
+  void missing_splits();
+  void uneven_lags();
   void restated_at_scale();
   void key_faults();
   void impossible_values();
@@ -1221,6 +1226,8 @@ class Universe {
   Rng de23_;
   // DE-34's period gaps, likewise.
   Rng de34_;
+  // DE-33's share counts and filing lags, likewise.
+  Rng de33_;
   dorq::Calendar calendar_{dorq::CalendarKind::kXnys};
   std::vector<Company> companies_;
   std::vector<Label> labels_;
@@ -2206,6 +2213,24 @@ void Universe::filing_faults() {
   }
 }
 
+// A row's share counts, its averages by `average` and its outstanding by `outstanding`.
+void scale_counts(Row& row, double average, double outstanding) {
+  for (const auto& [item, by] : {std::pair{kSharesWeighted, average},
+                                 {kSharesDiluted, average},
+                                 {kSharesOutstanding, outstanding}}) {
+    if (info(item).statement == row.statement && !std::isnan(row.values.at(item))) {
+      row.values.at(item) = std::round(row.values.at(item) * by);
+    }
+  }
+}
+
+// A split within three quarters of quarter t: its own quarters are another label's.
+bool split_near(const Company& c, std::size_t t) {
+  return std::any_of(c.splits.begin(), c.splits.end(), [&](const Split& s) {
+    return s.ex > c.quarters[t - 3].end && s.ex < c.quarters[t + 3].end;
+  });
+}
+
 // A quarter missing from all three statements, in a year the annual rows have: what
 // an issuer that filed only the year leaves too, so info at most (DE-34).
 void Universe::missing_quarters() {
@@ -2223,6 +2248,145 @@ void Universe::missing_quarters() {
     Label label{c.id, c.quarters[t].end, c.quarters[t].end, "hn_covered_quarter", "", "DQ941"};
     label.type = PeriodType::kQuarter;
     labels_.push_back(label);
+    ++done;
+  }
+}
+
+// The company's share count `factor` times what it was from quarter t on, in every
+// version, the averages of the quarter by the part of it after the change (`part`
+// before), and its market cap `worth` times from the quarter's end.
+void change_shares(Company& c, std::size_t t, double factor, double worth, double part) {
+  const double averaged = part + (1.0 - part) * factor;
+  for (std::size_t q = t; q < c.quarters.size(); ++q) {
+    c.shares[q] *= factor;
+  }
+  const std::size_t last = year_last(c, t);
+  const auto before = static_cast<double>(t - year_first(c, t));
+  const auto after = static_cast<double>(last - t);
+  const double year = (before + averaged + after * factor) / (before + 1.0 + after);
+  for (Row& row : c.rows) {
+    if (row.quarter < t) {
+      continue;
+    }
+    double average = factor;
+    if (row.type == PeriodType::kAnnual && row.quarter == last) {
+      average = year;
+    } else if (row.type == PeriodType::kQuarter && row.quarter == t) {
+      average = averaged;
+    }
+    scale_counts(row, average, factor);
+  }
+  for (std::size_t d = 0; d < c.mcap.size(); ++d) {
+    if (plus_days(c.day0, static_cast<int>(d)) >= c.quarters[t].end) {
+      c.mcap[d] *= worth;
+    }
+  }
+  c.changed_shares = true;
+}
+
+// DE-33: large real changes in the share count, at no split's ratio but by chance: a
+// company that pays for a larger one with its own shares, at the market price
+// (hn_share_merger); and one that comes out of bankruptcy, its old shares swapped
+// for new ones and its creditors holding most (hn_share_reorganization).
+void Universe::share_changes() {
+  for (int done = 0, tries = 0; done < 5 && tries < 5000; ++tries) {
+    const bool merger = done < 3;
+    Company& c = companies_[static_cast<std::size_t>(
+        de33_.integer(0, static_cast<int>(companies_.size()) - 1))];
+    const auto n = static_cast<int>(c.quarters.size());
+    if (n < 24 || c.kind == Kind::kBank || c.changed_shares) {
+      continue;
+    }
+    const auto t = static_cast<std::size_t>(de33_.integer(8, n - 8));
+    if (split_near(c, t) || c.source[t - 1] != KnowledgeSource::kFiled || !reserve(c, t - 1, t)) {
+      continue;
+    }
+    const double few = de33_.log_uniform(0.05, 0.4);
+    const double many = de33_.log_uniform(2.2, 12.0);
+    const double factor = merger || de33_.chance(0.5) ? many : few;
+    // The shares paid at about the market price, or the new equity's worth over the
+    // old's.
+    const double worth =
+        merger ? factor * de33_.log_uniform(0.8, 1.25) : de33_.log_uniform(4.0, 25.0);
+    change_shares(c, t, factor, worth, de33_.uniform(0.1, 0.9));
+    labels_.emplace_back(c.id, c.quarters[t - 1].end, c.quarters[year_last(c, t)].end,
+                         merger ? "hn_share_merger" : "hn_share_reorganization", "", "DQ92");
+    ++done;
+  }
+}
+
+// DE-33: two more splits missing from the actions, of companies with no other change:
+// forward at a high price, reverse at a low one.
+void Universe::missing_splits() {
+  for (int done = 0, tries = 0; done < 2 && tries < 5000; ++tries) {
+    Company& c = companies_[static_cast<std::size_t>(
+        de33_.integer(0, static_cast<int>(companies_.size()) - 1))];
+    const auto n = static_cast<int>(c.quarters.size());
+    if (n < 24 || c.changed_shares) {
+      continue;
+    }
+    const auto t = static_cast<std::size_t>(de33_.integer(8, n - 8));
+    const Date ex = session_on_or_after(plus_days(c.quarters[t].end, -de33_.integer(8, 80)));
+    const double price = close_at(c, ex);
+    if ((price > 5.0 && price < 40.0) || split_near(c, t) ||
+        c.source[t - 1] != KnowledgeSource::kFiled || !reserve(c, t - 1, t)) {
+      continue;
+    }
+    Split split{ex, 1, 10, false};
+    if (price >= 40.0) {
+      split.numerator = de33_.integer(2, 4);
+      split.denominator = 1;
+    }
+    for (Row& row : c.rows) {
+      if (row.known_from >= ex) {
+        scale_counts(row, split.ratio(), split.ratio());
+      }
+    }
+    const auto place = std::find_if(c.splits.begin(), c.splits.end(),
+                                    [&](const Split& other) { return other.ex > ex; });
+    c.splits.insert(place, split);
+    c.changed_shares = true;
+    // The last quarter known before it, and the first after.
+    std::size_t after = t - 1;
+    while (c.filed[after] < ex) {
+      ++after;
+    }
+    Label label{c.id, c.quarters[after - 1].end, c.quarters[after].end, "split_missing", "DQ921",
+                ""};
+    label.context = true;
+    labels_.push_back(label);
+    ++done;
+  }
+}
+
+// DE-33: a 10-K filed weeks before the issuer's usual lag, as when it changes filer
+// status or auditor for a year: a real date (hn_early_filing), against the period end
+// taken for one (filing_at_period_end).
+void Universe::uneven_lags() {
+  for (int done = 0, tries = 0; done < 3 && tries < 5000; ++tries) {
+    Company& c = companies_[static_cast<std::size_t>(
+        de33_.integer(0, static_cast<int>(companies_.size()) - 1))];
+    const auto n = static_cast<int>(c.quarters.size());
+    if (n < 24) {
+      continue;
+    }
+    const std::size_t t = year_last(c, static_cast<std::size_t>(de33_.integer(8, n - 8)));
+    const Date early = session_on_or_after(plus_days(c.filed[t], -de33_.integer(22, 34)));
+    const int lag = early.days() - c.quarters[t].end.days();
+    const bool split_between = std::any_of(c.splits.begin(), c.splits.end(), [&](const Split& s) {
+      return s.ex > early && s.ex <= c.filed[t];
+    });
+    if (!c.quarters[t].year_end || c.source[t] != KnowledgeSource::kFiled || lag < 20 ||
+        split_between || c.changed_shares || !reserve(c, t, t)) {
+      continue;
+    }
+    for (Row& row : c.rows) {
+      if (row.quarter == t && row.version == 1) {
+        row.known_from = early;
+        row.filing_date = early;
+      }
+    }
+    labels_.emplace_back(c.id, c.quarters[t].end, c.quarters[t].end, "hn_early_filing", "", "DQ93");
     ++done;
   }
 }
@@ -2958,6 +3122,9 @@ void Universe::build() {
   whole_series_labels();
   mapping_faults();
   period_gaps();
+  share_changes();
+  missing_splits();
+  uneven_lags();
 }
 
 // ---------------------------------------------------------------------------

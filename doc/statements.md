@@ -340,7 +340,8 @@ sheet's outstanding shares (fundamentals plan §4.3).
   counts can be compared.
 - **DQ921.** A count that still steps by a clean ratio or a power of ten is weighed
   as four things:
-  - a real issuance;
+  - a real issuance, now and then of any size up to a hundredfold (a merger paid in
+    shares, a reorganization);
   - a split missing from the actions, its ex-date between the two counts'
     knowledge dates (a context gap, with `add_split`);
   - a count stored in the wrong terms against a split on file;
@@ -352,7 +353,8 @@ sheet's outstanding shares (fundamentals plan §4.3).
   on its narrowest step, with the steps it explains folded in. That includes the
   ones a restatement filed years later leaves.
 - **DQ922.** A period whose weighted average and outstanding count are a clean
-  ratio or a power of ten apart, which no split on file explains.
+  ratio or a power of ten apart, which no split on file explains, nor the outstanding
+  count's own step from the period before.
 
 DQ921 needs `--actions`: without it there are no splits to put the counts into one
 terms, and it judges nothing. DQ922 runs with `--items` alone, and then weighs a
