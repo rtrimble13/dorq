@@ -91,8 +91,9 @@ struct Company {
   std::string id;
   int quarters = 24;
   std::string currency = "USD";
-  std::function<bool(int)> has = [](int) { return true; };  // the quarter is in the input
-  std::function<std::string(int)> label = [](int q) {       // its fiscal period
+  std::function<bool(int)> has = [](int) { return true; };   // the quarter is in the input
+  std::function<bool(int)> year = [](int) { return true; };  // so is the year from 2010
+  std::function<std::string(int)> label = [](int q) {        // its fiscal period
     return "Q" + std::to_string(q % 4 + 1);
   };
 };
@@ -100,19 +101,18 @@ struct Company {
 std::string company(const Company& c) {
   std::string text;
   for (int q = 0; q < c.quarters; ++q) {
-    if (!c.has(q)) {
-      continue;
-    }
     const Date end = quarter_end(q);
     const Date known = plus(end, q % 4 == 3 ? 70 : 40);
     const std::string fy = std::to_string(2010 + q / 4);
     const std::string tail =
         cat({",", known.to_string(), ",filed,", known.to_string(), ",", c.currency, ","});
-    text += cat({c.id, ",income,quarter,", end.to_string(), ",", fy, ",", c.label(q), ",1", tail,
-                 std::to_string(1000000 + 1000 * q), ",\n"});
-    text += cat({c.id, ",balance_sheet,quarter,", end.to_string(), ",", fy, ",", c.label(q), ",1",
-                 tail, ",", std::to_string(5000000 + 1000 * q), "\n"});
-    if (q % 4 == 3) {
+    if (c.has(q)) {
+      text += cat({c.id, ",income,quarter,", end.to_string(), ",", fy, ",", c.label(q), ",1", tail,
+                   std::to_string(1000000 + 1000 * q), ",\n"});
+      text += cat({c.id, ",balance_sheet,quarter,", end.to_string(), ",", fy, ",", c.label(q), ",1",
+                   tail, ",", std::to_string(5000000 + 1000 * q), "\n"});
+    }
+    if (q % 4 == 3 && c.year(q / 4)) {
       text += cat({c.id, ",income,annual,", end.to_string(), ",", fy, ",FY,1", tail,
                    std::to_string(4000000 + 4000 * q), ",\n"});
     }
@@ -147,9 +147,10 @@ constexpr const char* kMetaHeader =
 TEST_CASE("DQ941: a missing quarter, a mislabelled one, and a gap before the security traded") {
   const TempDir dir;
   std::string csv;
-  Company gap;  // 2012 Q3 missing
+  Company gap;  // 2012 Q3 missing, and the year
   gap.id = "GAP";
   gap.has = [](int q) { return q != 10; };
+  gap.year = [](int y) { return y != 2; };
   csv += company(gap);
   Company mislabel;  // 2013 Q2 labelled Q3
   mislabel.id = "MISLABEL";
@@ -167,12 +168,15 @@ TEST_CASE("DQ941: a missing quarter, a mislabelled one, and a gap before the sec
   REQUIRE(r.status == 0);
 
   const std::vector<std::string> g = reports(r.out, "DQ941", "GAP");
-  REQUIRE(g.size() == 1);
+  REQUIRE(g.size() == 2);
+  CHECK(contains(g[1], "1 year missing between 2011-12-31 and 2013-12-31"));
   CHECK(contains(g[0], R"("date":"2012-09-30")"));
   CHECK(contains(g[0],
                  "1 quarter missing between 2012-06-30 and 2012-12-31 (184 days), while "
                  "the security traded"));
   CHECK(contains(g[0], R"("hypothesis":"missing_period")"));
+  CHECK(contains(g[0], R"("annual_rows_cover":false)"));
+  CHECK(contains(g[0], R"("gaps_in_a_row":1)"));
 
   const std::vector<std::string> m = reports(r.out, "DQ941", "MISLABEL");
   REQUIRE(m.size() == 1);  // the quarter after it is judged against the label it should have had
@@ -183,6 +187,140 @@ TEST_CASE("DQ941: a missing quarter, a mislabelled one, and a gap before the sec
   CHECK(contains(m[0], R"("hypothesis":"mislabel")"));
 
   CHECK(reports(r.out, "DQ941", "EARLY", true).empty());
+}
+
+TEST_CASE("DQ941: what the issuer never filed is info (DE-34)") {
+  const TempDir dir;
+  std::string csv;
+  Company covered;  // 2012 Q3 missing, in a year the annual rows have
+  covered.id = "COVERED";
+  covered.has = [](int q) { return q != 10; };
+  csv += company(covered);
+  Company annual;  // 2011 and 2012 filed as years only
+  annual.id = "ANNUAL";
+  annual.has = [](int q) { return q < 4 || q >= 12; };
+  csv += company(annual);
+  Company half;  // Q2 and Q4 only, 2011 to 2013, and no annual rows
+  half.id = "HALF";
+  half.has = [](int q) { return q < 4 || q >= 16 || q % 2 == 1; };
+  half.year = [](int) { return false; };
+  csv += company(half);
+  Company miss;  // Q2 and Q4 only throughout; 2012's Q2 missing
+  miss.id = "MISS";
+  miss.has = [](int q) { return q % 2 == 1 && q != 9; };
+  miss.year = [](int) { return false; };
+  csv += company(miss);
+  std::string meta = kMetaHeader;
+  for (const char* id : {"COVERED", "ANNUAL", "HALF", "MISS"}) {
+    meta += cat({id, ",USD,2009-01-02,2016-03-01,true,,true\n"});
+  }
+  const Result r = check(dir, csv, meta);
+  INFO(r.err);
+  REQUIRE(r.status == 0);
+
+  const auto only = [&r](const std::string& id) {
+    CHECK(reports(r.out, "DQ941", id).empty());
+    const std::vector<std::string> got = reports(r.out, "DQ941", id, true);
+    REQUIRE(got.size() == 1);
+    return got[0];
+  };
+  const std::string c = only("COVERED");
+  CHECK(contains(c, R"("hypothesis":"annual_only")"));
+  CHECK(contains(c, "the annual rows cover it, as where an issuer files only the year"));
+  CHECK(contains(c, R"("annual_rows_cover":true)"));
+  CHECK(contains(c, R"("classification":"market_fact")"));
+  const std::string a = only("ANNUAL");
+  CHECK(contains(a, "8 quarters missing between 2010-12-31 and 2013-03-31"));
+  CHECK(contains(a, R"("hypothesis":"annual_only")"));
+  const std::string h = only("HALF");  // one report for the run
+  CHECK(contains(h, "the issuer reports every 2 quarters from 2010-12-31 to 2013-12-31 (6 gaps"));
+  CHECK(contains(h, R"("hypothesis":"issuer_cadence")"));
+  CHECK(contains(h, R"("end_date":"2013-12-31")"));
+
+  // An issuer of half years that misses one: the half year, not three quarters.
+  const std::vector<std::string> m = reports(r.out, "DQ941", "MISS");
+  REQUIRE(m.size() == 1);
+  CHECK(contains(m[0], R"("date":"2012-06-30")"));
+  CHECK(contains(m[0], "1 quarter missing between 2011-12-31 and 2012-12-31"));
+}
+
+TEST_CASE("DQ941: its priors, and a map on its score (DE-34)") {
+  const TempDir dir;
+  Company covered;  // 2012 Q3 missing, in a year the annual rows have
+  covered.id = "GAP";
+  covered.has = [](int q) { return q != 10; };
+  write_file(dir.path() / "s.csv", std::string{kHeader} + company(covered));
+  write_file(dir.path() / "items.csv", kItems);
+  const std::string file = (dir.path() / "s.csv").string();
+  const std::string items = (dir.path() / "items.csv").string();
+  const auto run = [&](const char* text) {
+    write_file(dir.path() / "c.toml", text);
+    const std::string config = (dir.path() / "c.toml").string();
+    const Result r = run_in(
+        dir.path(), {"--config", config.c_str(), "--items", items.c_str(), "--select", "DQ941",
+                     "--show-info", "--format", "jsonl", "--exit-zero", file.c_str()});
+    REQUIRE(r.status == 0);
+    const std::vector<std::string> got = reports(r.out, "DQ941", "GAP", true);
+    REQUIRE(got.size() == 1);
+    return got[0];
+  };
+  CHECK(contains(run(""), R"("severity":"info")"));
+  // A caller whose issuers all file quarters: the hole is the input's.
+  const std::string rare = run("[statements.priors]\nperiod_annual_only = 0.001\n");
+  CHECK(contains(rare, R"("severity":"warn")"));
+  CHECK(contains(rare, R"("hypothesis":"missing_period")"));
+  // A map of its own takes the score, and the severity follows it.
+  const std::string mapped = run("[statements.calibration]\ndq941 = [[0.0, 0.8], [1.0, 0.8]]\n");
+  CHECK(contains(mapped, R"("p_error":0.8)"));
+  CHECK(contains(mapped, R"("severity":"warn")"));
+}
+
+TEST_CASE("DQ952: one quarter missing from many series is one hole (DE-34)") {
+  const TempDir dir;
+  std::string csv;
+  std::string meta = kMetaHeader;
+  for (int i = 0; i < 12; ++i) {
+    Company c;
+    c.id = "S" + std::to_string(10 + i);
+    if (i < 5) {  // 2012 Q3 missing from five, and the year
+      c.has = [](int q) { return q != 10; };
+      c.year = [](int y) { return y != 2; };
+    } else if (i == 5) {  // one of its own
+      c.has = [](int q) { return q != 17; };
+      c.year = [](int y) { return y != 4; };
+    }
+    csv += company(c);
+    meta += cat({c.id, ",USD,2009-01-02,2016-03-01,true,,true\n"});
+  }
+  write_file(dir.path() / "s.csv", std::string{kHeader} + csv);
+  write_file(dir.path() / "items.csv", kItems);
+  write_file(dir.path() / "meta.csv", meta);
+  const std::string file = (dir.path() / "s.csv").string();
+  const std::string items = (dir.path() / "items.csv").string();
+  const std::string meta_file = (dir.path() / "meta.csv").string();
+  const auto run = [&](const char* codes) {
+    const Result r = run_in(
+        dir.path(), {"--items", items.c_str(), "--meta", meta_file.c_str(), "--select", codes,
+                     "--show-info", "--format", "jsonl", "--exit-zero", file.c_str()});
+    REQUIRE(r.status == 0);
+    return r.out;
+  };
+  const std::string out = run("DQ941,DQ952");
+  const std::vector<std::string> cohort = reports(out, "DQ952", "", true);
+  REQUIRE(cohort.size() == 1);
+  CHECK(contains(cohort[0], R"("severity":"warn")"));
+  CHECK(contains(cohort[0], R"("date":"2012-09-30")"));
+  CHECK(contains(cohort[0], "5 of 12 series have no quarter ending about 2012-09-30"));
+  CHECK(contains(cohort[0], R"("members":"S10,S11,S12,S13,S14")"));
+  // A member's quarter is the cohort's; its missing year is its own.
+  const std::vector<std::string> member = reports(out, "DQ941", "S10", true);
+  REQUIRE(member.size() == 2);
+  CHECK(contains(member[0], R"("severity":"info")"));
+  CHECK(contains(member[0], "part of the DQ952 cohort on 2012-09-30"));
+  CHECK(contains(member[1], R"("severity":"warn")"));
+  // A hole in one series alone is DQ941's, and so is every one without DQ952.
+  CHECK(reports(out, "DQ941", "S15").size() == 2);
+  CHECK(reports(run("DQ941"), "DQ941", "S10").size() == 2);
 }
 
 TEST_CASE("DQ941: a change of fiscal year is info at most") {

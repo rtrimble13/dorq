@@ -203,7 +203,8 @@ min_code_observations = 50   # a statement code's own map needs this many points
   ([checks/DQ902.md](checks/DQ902.md), [DQ904](checks/DQ904.md),
   [DQ941](checks/DQ941.md)). Their own map is fitted on the score, not the
   p_error. With it, the finding's p_error is the score through the map, and its
-  severity follows the thresholds. Without one, p_error and severity are what
+  severity follows the thresholds. DQ941's score is its model's P(missing) since
+  0.25.0 (DE-34), so refit a map made before. Without one, p_error and severity are what
   they were.
 
 The settings change no check's output, so a config that leaves them unset hashes

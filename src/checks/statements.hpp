@@ -118,6 +118,19 @@ class PeriodGap final : public Check {
   void run(const SeriesContext& context, std::vector<Violation>& out) const override;
 };
 
+// The calendar quarter a period ends nearest, as its last day: a January year end's
+// is December's.
+[[nodiscard]] Date calendar_quarter(Date end) noexcept;
+
+// What a series adds to DQ952: the calendar quarters it has, and those missing from
+// it between two it has, as DQ941 reads them (a hole of up to three quarters, that is
+// no change of fiscal year, cadence of the issuer's own or period not yet filed).
+struct QuarterHoles {
+  std::vector<Date> present;
+  std::vector<Date> missing;
+};
+[[nodiscard]] QuarterHoles quarter_holes(const SeriesContext& context);
+
 class StatementsStale final : public Check {
  public:
   [[nodiscard]] const CheckInfo& info() const noexcept override;

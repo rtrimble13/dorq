@@ -1,5 +1,5 @@
 // The engine's delivery: what streams, and what is held for the cross-sectional
-// checks (DQ303, DQ304, DQ601, DQ951) until every series is in.
+// checks (DQ303, DQ304, DQ601, DQ951, DQ952) until every series is in.
 
 #include <cstddef>
 #include <sstream>
@@ -56,10 +56,10 @@ constexpr const char* kBars =
 }  // namespace
 
 TEST_CASE("the engine streams a kind no enabled cross-sectional check applies to") {
-  // DQ303, DQ304 and DQ601 are enabled, but judge only bars: without DQ951 a
+  // DQ303, DQ304 and DQ601 are enabled, but judge only bars: without DQ951 and DQ952 a
   // statements series is handed on as soon as it is checked.
   dorq::Config config;
-  config.ignore = {"DQ951"};
+  config.ignore = {"DQ951", "DQ952"};
   Recorder sink;
   {
     dorq::Engine engine(config, one_thread(), sink);
@@ -88,7 +88,7 @@ TEST_CASE("the engine holds from the first series a cross-sectional check applie
   }
   SUBCASE("statements, then bars: the statements stream, the bars are held, in input order") {
     dorq::Config config;
-    config.ignore = {"DQ951"};
+    config.ignore = {"DQ951", "DQ952"};
     Recorder sink;
     dorq::Engine engine(config, one_thread(), sink);
     for (dorq::Series& s : read(kStatements)) {
@@ -104,7 +104,7 @@ TEST_CASE("the engine holds from the first series a cross-sectional check applie
   }
   SUBCASE("bars, then statements: once one series is held, every one after it is") {
     dorq::Config config;
-    config.ignore = {"DQ951"};
+    config.ignore = {"DQ951", "DQ952"};
     Recorder sink;
     dorq::Engine engine(config, one_thread(), sink);
     for (dorq::Series& s : read(kBars)) {

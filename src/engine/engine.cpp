@@ -20,6 +20,7 @@
 #include "checks/integrity.hpp"
 #include "checks/price.hpp"
 #include "checks/statement_rows.hpp"
+#include "checks/statements.hpp"
 #include "dorq/frequency.hpp"
 #include "price/model.hpp"
 
@@ -238,7 +239,7 @@ Engine::Engine(const Config& config, EngineOptions options, ResultSink& sink)
     selections.emplace_back(concat(select, profile.select), concat(config.ignore, profile.ignore));
   }
   for (const Selection& selection : selections) {
-    for (const char* code : {"DQ303", "DQ304", "DQ306", "DQ601", "DQ951"}) {
+    for (const char* code : {"DQ303", "DQ304", "DQ306", "DQ601", "DQ951", "DQ952"}) {
       if (!enables(selection, code)) {
         continue;
       }
@@ -326,6 +327,8 @@ const Engine::Settings& Engine::settings_for(const Series& series) {
         slot->cohort_move = true;
       } else if (info.code == "DQ951") {
         slot->revision_cohort = true;
+      } else if (info.code == "DQ952") {
+        slot->period_cohort = true;
       } else if (info.code == "DQ306") {
         slot->load_cohort = true;
       }
@@ -489,6 +492,11 @@ Engine::Processed Engine::process(Work& work) const {
   }
   summarize_cohorts(series, settings.revision_cohort, settings.load_cohort, result.violations,
                     summary);
+  if (statements && settings.period_cohort) {
+    QuarterHoles holes = quarter_holes(context);
+    summary.quarters = std::move(holes.present);
+    summary.missing_quarters = std::move(holes.missing);
+  }
   summary.cohort = settings.cohort;
   summary.stale = settings.stale;
   summary.coverage = settings.coverage;

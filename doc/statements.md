@@ -165,6 +165,9 @@ identity_unexplained = 0.3499377491111553  # version_error was reclassification,
 filing_late = 0.01            # DQ931: the prior that a filing is late, dated too early,
 filing_early = 0.002          # or dated as its amendment
 filing_amendment = 0.002
+period_missing = 0.01         # DQ941: relative weights that a gap is a period missing, an
+period_annual_only = 0.03     # issuer that filed only the year (where the annual rows have
+period_cadence = 0.0002       # it), or how often the issuer reports
 
 [statements.calibration]      # p_error maps per sub-family, from dorq calibrate
 version = ""
@@ -210,6 +213,7 @@ dq90 = []                     # DQ90x; dq91 to dq94 likewise. Empty: p_error as 
 | DQ931, DQ932 | every version: each period's filing date against the issuer's own lags, and each version against the one before it (the knowledge timeline, below) |
 | DQ941, DQ942, DQ943, DQ944 | the period sequence, with `--meta`'s trading life: a period missing, the series stale by `--as-of`, statements missing, another currency (coverage and freshness, below) |
 | DQ951 | the whole input, once every series is in: revisions and findings by the day they became known |
+| DQ952 | the whole input likewise: the series missing each quarter |
 | the other DQ9xx | only on statements, as the plan adds them |
 | DQ104 | on every kind: a field that cannot be used |
 | DQ109 | on every context file, `--items` included |
@@ -386,7 +390,11 @@ cadence and lags, and by `--meta`'s trading life:
 
 - **DQ941.** Each period type's sequence, by spacing and labels: a missing period
   while the security traded, a change of fiscal year (info), a mislabelled quarter,
-  or a period not yet filed (info).
+  or a period not yet filed (info). Since 0.25.0 (DE-34) a gap is weighed against the
+  issuer's own reporting: a quarter missing in a year the annual rows have, or a gap
+  that repeats (half years), is info.
+- **DQ952.** Across the input: many series missing one quarter, a hole in the
+  vendor's data, at warn. The members' DQ941 reports on it go to info, linked to it.
 - **DQ942.** With `--as-of`: no newer period by then, against the next period's end
   plus the issuer's usual lag. A security no longer trading is not stale.
 - **DQ943.** A security `--meta` expects statements for, with none. After the

@@ -1,12 +1,12 @@
 # Plan: dorq efficacy (DE)
 
-- Status (2026-12-27): **in progress**. Accepted 2026-11-23. The dorq items of Phases 0,
+- Status (2026-12-30): **in progress**. Accepted 2026-11-23. The dorq items of Phases 0,
   1 and 2 are built and released, in 0.16.0 to 0.23.0 (0.15.0 was never published,
   §4.1). The caller's Phase 1 audit closed on 2026-12-16 (fafnir#267), and its Phase 2
   audit is under way: the first cycle led to DQ403's rework for thin names (0.24.0,
   [#78](https://github.com/rtrimble13/dorq/pull/78)). DE-17
   ([#66](https://github.com/rtrimble13/dorq/issues/66)) stays open until the audit
-  measures it. Phase 3 has not started. Tracked in
+  measures it. Phase 3 is under way (DE-34 first). Tracked in
   [#40](https://github.com/rtrimble13/dorq/issues/40). The caller's side, in `rtrimble13/fafnir`, is
   `doc/plans/dorq-efficacy.md` there, tracked in fafnir#267.
 - Builds on: the [development plan](dorq-development-plan.md) and the
@@ -172,7 +172,7 @@ Keys follow the caller's plan, so one key means one item in both repositories.
 | 3 Depth | [DE-31](https://github.com/rtrimble13/dorq/issues/50) | Compare like vintages: judge a version against the view as known at its `known_from` (DQ932); a tie or a quarter sum whose rows mix vintages is reported only if it fails in a single-vintage view (DQ904, DQ903 neighbours) | M | ⬜ |
 | | [DE-32](https://github.com/rtrimble13/dorq/issues/51) | A class-conditional price model: calibrate fits the class volatility table, the jump parameters and the priors per profile, with partial pooling; an optional `leverage` field in `--meta` | L | ⬜ |
 | | [DE-33](https://github.com/rtrimble13/dorq/issues/52) | Share counts: a heavier real-change tail (t, or log-uniform to log 100); the clean-ratio test within measurement noise (~0.02); DQ922 once per period; a DQ931 lag floor of 7-10 days with a t tail | M | ⬜ |
-| | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | ⬜ |
+| | [DE-34](https://github.com/rtrimble13/dorq/issues/53) | DQ941 learns the issuer's cadence; a quarterly hole inside annual coverage is info; a vendor-hole cohort across series; calibratable | M | 🔄 |
 | | [DE-35](https://github.com/rtrimble13/dorq/issues/54) | Every check's priors and constants in config and calibratable (one `calibrate` across families); `[statements]` settings by profile | M | ⬜ |
 
 Order: Phase 0 first. After each phase, the caller runs an audit cycle and the bar (§2)
@@ -433,6 +433,25 @@ is re-measured. The next phase starts from that evidence, not from this table.
   - **Effect on the audit: not yet measured.** The replay is not the night's
     sample: the 14 judged units were not available to this change. A new dorq
     version starts a new pool.
+- **2026-12-30.** DE-34 is implemented on `claude/de-34-period-cadence`, for 0.25.0, the
+  first of Phase 3.
+  - DQ941 weighs a gap three ways, by `[statements.priors]`: a period missing from the
+    input; an issuer that filed only the year, likelier where the annual rows have
+    it; and the issuer's own cadence, likelier with each gap of one length in a row.
+    A quarterly hole inside annual coverage is info; a run at one step is one info
+    report; a period missed inside such a run is judged at that step.
+  - `detail.score` is P(the period is missing), which a `dq941` map takes in place of
+    how overdue the filing was.
+  - DQ952, new: many series missing one calendar quarter, by a Poisson tail against
+    the input's other quarters. The members' reports go to info.
+  - dorq-synth: a 10-K never loaded and a year missing as faults, a vendor's hole
+    across series, and annual-only eras, half years and covered quarters as hard
+    negatives, on their own random stream.
+  - Synthetic effect (the new universes, seeds 1-8): DQ941's precision at warn and
+    above 1.00, against 0.33 to 0.39 on 0.24.0, every fault found by both; DQ952 finds
+    each hole, with none false. Every other code's scores are unchanged.
+  - **Effect on the audit: not yet measured.** The caller judged four DQ941 reports on
+    0.18.0, one of them right; they are not available here to replay.
 
 ## 5. Generality rules for this plan
 

@@ -68,7 +68,7 @@ struct EngineOptions {
 // results to the sink in input order. The output therefore never depends on the
 // number of threads or on scheduling (doc/adr/0001).
 //
-// The cross-sectional checks (DQ303, DQ304, DQ601, DQ951) can only be judged once
+// The cross-sectional checks (DQ303, DQ304, DQ601, DQ951, DQ952) can only be judged once
 // every series is in. From the first series of a kind one of them applies to,
 // results are held until finish() and handed on then, still in input order,
 // followed by the DQ109 reports of the context files' rows and then the
@@ -110,6 +110,7 @@ class Engine {
     bool stale = false;                // DQ304 enabled
     bool cohort_move = false;          // DQ601 enabled
     bool revision_cohort = false;      // DQ951 enabled
+    bool period_cohort = false;        // DQ952 enabled
     bool load_cohort = false;          // DQ306 enabled
   };
   struct Work {
@@ -143,7 +144,7 @@ class Engine {
   std::unordered_set<std::string> seen_;
 
   // Cross-sectional checks. Results are held from the first series of a kind that an
-  // enabled cross-sectional check (DQ303, DQ304, DQ601, DQ951) applies to, and for
+  // enabled cross-sectional check (DQ303, DQ304, DQ601, DQ951, DQ952) applies to, and for
   // every series after it, so that what streams before comes first: the input's
   // order either way.
   std::array<bool, 3> hold_for_{};  // by SeriesKind
